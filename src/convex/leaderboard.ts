@@ -497,7 +497,7 @@ export const career = query({
       }
       if (line.balls > 0 || line.runs > 0) {
         batters.push({
-          key: g.phone ?? "",
+          key: [...g.playerIds][0] ?? g.name,
           name: g.name,
           leagues: g.tournaments.size,
           runs: line.runs,
@@ -511,7 +511,7 @@ export const career = query({
       }
       if (line.ballsBowled > 0 || line.wickets > 0) {
         bowlers.push({
-          key: g.phone ?? "",
+          key: [...g.playerIds][0] ?? g.name,
           name: g.name,
           leagues: g.tournaments.size,
           wickets: line.wickets,

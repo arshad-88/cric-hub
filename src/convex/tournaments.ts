@@ -1,5 +1,5 @@
 import { mutation, query } from "./_generated/server";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import {
   getActiveTournament,
   normalizePhone,
@@ -103,14 +103,23 @@ export const create = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
-    const makeActive = args.makeActive ?? false;
+    let makeActive = args.makeActive ?? false;
     if (makeActive) {
       const current = await ctx.db
         .query("tournaments")
         .withIndex("by_active", (q) => q.eq("active", true))
         .collect();
-      for (const t of current) {
-        await ctx.db.patch(t._id, { active: false });
+      // Anti-hijack: you may only take over the featured slot from a
+      // tournament you organize (or when nothing is featured yet).
+      const blocked = current.some(
+        (t) => !t.organizers.some((id) => id === user._id),
+      );
+      if (blocked) {
+        makeActive = false;
+      } else {
+        for (const t of current) {
+          await ctx.db.patch(t._id, { active: false });
+        }
       }
     }
     return await ctx.db.insert("tournaments", {
@@ -224,11 +233,23 @@ export const remove = mutation({
 export const setActive = mutation({
   args: { tournamentId: v.id("tournaments") },
   handler: async (ctx, { tournamentId }) => {
-    await requireOrganizer(ctx, tournamentId);
+    const { user } = await requireOrganizer(ctx, tournamentId);
     const current = await ctx.db
       .query("tournaments")
       .withIndex("by_active", (q) => q.eq("active", true))
       .collect();
+    // Anti-hijack: same rule as create — only take the featured slot
+    // from a tournament you organize (or when nothing is featured).
+    const blocked = current.some(
+      (t) =>
+        t._id !== tournamentId &&
+        !t.organizers.some((id) => id === user._id),
+    );
+    if (blocked) {
+      throw new ConvexError(
+        "Another organizer's tournament is featured right now — only they can hand over the featured slot.",
+      );
+    }
     for (const t of current) {
       await ctx.db.patch(t._id, { active: false });
     }

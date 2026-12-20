@@ -466,7 +466,7 @@ function TournamentCreator({ onCreated }: { onCreated: (id: string) => void }) {
   const [bannerUrl, setBannerUrl] = useState("");
   const [description, setDescription] = useState("");
   const [defaultOvers, setDefaultOvers] = useState(20);
-  const [makeActive, setMakeActive] = useState(true);
+  const [makeActive, setMakeActive] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {

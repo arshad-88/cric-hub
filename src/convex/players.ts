@@ -4,7 +4,7 @@ import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import { bowlerCredited, isLegalBall } from "./cricket";
 import { careerPerPlayerId } from "./career";
-import { normalizePhone, requireOrganizer } from "./helpers";
+import { isOrganizer, normalizePhone, requireOrganizer } from "./helpers";
 import { playerRoleValidator, WICKET_TYPE } from "./schema";
 
 /**
@@ -204,7 +204,8 @@ export const getProfile = query({
         battingStyle: player.battingStyle ?? null,
         bowlingStyle: player.bowlingStyle ?? null,
         jerseyNumber: player.jerseyNumber ?? null,
-        phone: player.phone ?? null,
+        // Phone is private: never sent on the public profile.
+        phone: null,
         isPlayingXI: player.isPlayingXI ?? false,
         isCaptain: player.isCaptain ?? false,
         isViceCaptain: player.isViceCaptain ?? false,
@@ -268,7 +269,14 @@ export const listByTeam = query({
       .query("players")
       .withIndex("by_team", (q) => q.eq("teamId", teamId))
       .collect();
-    return players.sort((a, b) => a.name.localeCompare(b.name));
+    const team = await ctx.db.get(teamId);
+    const canSeePhones = team
+      ? await isOrganizer(ctx, team.tournamentId)
+      : false;
+    const visible = canSeePhones
+      ? players
+      : players.map((p) => ({ ...p, phone: undefined }));
+    return visible.sort((a, b) => a.name.localeCompare(b.name));
   },
 });
 
@@ -284,7 +292,13 @@ export const listByTournament = query({
     const byTeam = players.filter((p) =>
       teams.some((t) => t._id === p.teamId),
     );
-    return { teams, players: byTeam };
+    const canSeePhones = await isOrganizer(ctx, tournamentId);
+    return {
+      teams,
+      players: canSeePhones
+        ? byTeam
+        : byTeam.map((p) => ({ ...p, phone: undefined })),
+    };
   },
 });
 

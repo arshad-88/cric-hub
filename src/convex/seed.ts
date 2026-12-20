@@ -6,10 +6,10 @@
 //    bunx convex run seed:reset
 // ---------------------------------------------------------------------------
 
-import { query, mutation } from "./_generated/server";
+import { internalMutation, internalQuery } from "./_generated/server";
 
 /** Read-only row counts per domain table — handy to confirm a clean slate. */
-export const stats = query({
+export const stats = internalQuery({
   args: {},
   handler: async (ctx) => {
     const tables = [
@@ -34,7 +34,7 @@ export const stats = query({
 });
 
 /** Wipe every domain table (keeps auth users + settings intact). */
-export const reset = mutation({
+export const reset = internalMutation({
   args: {},
   handler: async (ctx) => {
     // Order matters: children first, parents last.

@@ -21,7 +21,7 @@
 // it afterwards with:  bunx convex run seed:reset
 // ---------------------------------------------------------------------------
 
-import { action, internalMutation, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -904,7 +904,7 @@ interface SimMatchReport {
   problems: string[];
 }
 
-export const simulateMatch = action({
+export const simulateMatch = internalAction({
   args: { matchId: v.id("matches"), undoTest: v.optional(v.boolean()) },
   handler: async (ctx, { matchId, undoTest }): Promise<SimMatchReport> => {
     const bundle: {
