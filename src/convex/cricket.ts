@@ -24,6 +24,9 @@ export interface DeliveryLike {
   dismissedBatterId?: Id<"players">;
   fielderId?: Id<"players">;
   newBatsmanId?: Id<"players">;
+  inningsId?: Id<"innings">;
+  /** Retired-hurt event recorded as a delivery row: consumes no ball. */
+  isRetirement?: boolean;
 }
 
 export interface InningsTotals {
@@ -81,6 +84,62 @@ export function isLegalBall(extraType: ExtraType): boolean {
   );
 }
 
+export function isLegalDelivery(d: Pick<DeliveryLike,"extraType"|"isRetirement"|"wicketType">): boolean {
+  if (d.isRetirement || d.wicketType === WICKET_TYPE.RETIRED_HURT) return false;
+  return isLegalBall(d.extraType);
+}
+/** A dismissal that counts toward team wickets (retired hurt does not). */
+export function isDismissal(d: Pick<DeliveryLike,"isWicket"|"wicketType">): boolean {
+  return d.isWicket && d.wicketType !== WICKET_TYPE.RETIRED_HURT;
+}
+export function countWickets(deliveries: Pick<DeliveryLike,"isWicket"|"wicketType">[]): number {
+  return deliveries.filter(isDismissal).length;
+}
+/** Runs charged to the bowler: bat runs + wide/no-ball penalties, never byes. */
+export function bowlerRunsConceded(d: DeliveryLike): number {
+  if (d.extraType === EXTRA_TYPE.BYE || d.extraType === EXTRA_TYPE.LEGBYE) return 0;
+  return d.totalRuns;
+}
+/** Ball faced: every delivery except a wide (no-ball counts). */
+export function isBallFaced(d: Pick<DeliveryLike,"extraType"|"isRetirement"|"wicketType">): boolean {
+  if (d.isRetirement || d.wicketType === WICKET_TYPE.RETIRED_HURT) return false;
+  return d.extraType !== EXTRA_TYPE.WIDE;
+}
+/** Broadcast label: 4th ball of 10th over = 9.4; extras distinct (9.3wd). */
+export function ballLabel(d: Pick<DeliveryLike,"overNumber"|"ballNumber"|"extraType">): string {
+  const base = `${Math.max(0,d.overNumber-1)}.${d.ballNumber}`;
+  if (d.extraType === EXTRA_TYPE.WIDE) return `${base}wd`;
+  if (d.extraType === EXTRA_TYPE.NOBALL) return `${base}nb`;
+  if (d.extraType === EXTRA_TYPE.BYE) return `${base}b`;
+  if (d.extraType === EXTRA_TYPE.LEGBYE) return `${base}lb`;
+  return base;
+}
+/** Free hit applies to next ball after a no-ball; a wide keeps it alive. */
+export function isFreeHitNext(deliveries: Pick<DeliveryLike,"extraType">[]): boolean {
+  for (let i=deliveries.length-1;i>=0;i--) {
+    const t=deliveries[i].extraType;
+    if (t===EXTRA_TYPE.WIDE) continue;
+    return t===EXTRA_TYPE.NOBALL;
+  }
+  return false;
+}
+export function maxBowlerOvers(totalOvers:number, configured?:number): number {
+  if (configured && configured>0) return configured;
+  return Math.max(1, Math.ceil(totalOvers/5));
+}
+/** Wicket x extra matrix. Returns error string or null when legal. */
+export function validateWicketExtra(wicketType: WicketType|undefined, extraType: ExtraType, freeHit:boolean): string|null {
+  if (!wicketType) return null;
+  if (freeHit && !([WICKET_TYPE.RUN_OUT, WICKET_TYPE.OBSTRUCTING, WICKET_TYPE.RETIRED_HURT, WICKET_TYPE.RETIRED_OUT] as WicketType[]).includes(wicketType))
+    return "On a free hit only a run-out (or obstructing) can dismiss the batter.";
+  const legalOnly: WicketType[]=[WICKET_TYPE.BOWLED,WICKET_TYPE.CAUGHT,WICKET_TYPE.LBW,WICKET_TYPE.HIT_WICKET];
+  if (legalOnly.includes(wicketType) && extraType!==EXTRA_TYPE.NONE)
+    return `${wicketType} cannot happen off a ${extraType}.`;
+  if (wicketType===WICKET_TYPE.STUMPED && !(extraType===EXTRA_TYPE.NONE||extraType===EXTRA_TYPE.WIDE))
+    return "A stumping can only happen off a legal ball or a wide.";
+  return null;
+}
+
 export function isInningsComplete(
   wickets: number,
   ballsBowled: number,
@@ -115,8 +174,7 @@ export function matchWinnerTeamId(
   // AND the standard target (in1.totalRuns + 1) was not modified (no DLS).
   // With a DLS-adjusted target the score comparison is against the target,
   // not in1.totalRuns — if they fell short of target, the bowling side wins.
-  const isDls = in2.target != null && in2.target !== in1.totalRuns + 1;
-  if (!isDls && in2.totalRuns === in1.totalRuns) return null; // genuine tie
+  if (in2.totalRuns === target - 1) return null; // tie, incl. DLS target-1
   return in1.battingTeamId;
 }
 
@@ -133,9 +191,8 @@ export function computeMatchResult(
       10 - in2.wickets === 1 ? "" : "s"
     }`;
   }
-  const isDls = in2.target != null && in2.target !== in1.totalRuns + 1;
-  if (!isDls && in2.totalRuns === in1.totalRuns) return "Match tied";
-  const margin = in1.totalRuns - in2.totalRuns;
+  if (in2.totalRuns === target - 1) return "Match tied";
+  const margin = target - 1 - in2.totalRuns;
   return `${teamNames.batting1} won by ${margin} run${margin === 1 ? "" : "s"}`;
 }
 
@@ -256,7 +313,7 @@ export function buildCommentary(
   ctx?: CommentaryContext,
 ): string {
   const seed = seedOf(d);
-  const over = ctx?.overLabel ?? `${d.overNumber}.${d.ballNumber}`;
+  const over = ctx?.overLabel ?? ballLabel(d);
   const score =
     ctx?.teamRuns != null && ctx?.teamWickets != null
       ? `${ctx.teamRuns}/${ctx.teamWickets}`
@@ -418,14 +475,15 @@ export function computeMvpScore(
 ): number {
   let score = input.runs * config.runPoint;
   const sr = input.balls > 0 ? (input.runs / input.balls) * 100 : 0;
-  if (sr > config.srTarget) {
-    score += (sr - config.srTarget) * config.srBonusPerPoint;
+  if (input.balls >= 12 && sr > config.srTarget) {
+    score += Math.min(30, (sr - config.srTarget) * config.srBonusPerPoint);
   }
   score += (input.fours + input.sixes) * config.boundaryBonus;
   score += input.wickets * config.wicketPoint;
   const econ = input.ballsBowled > 0 ? input.runsConceded / (input.ballsBowled / 6) : 0;
-  if (input.ballsBowled > 0 && econ < config.econTarget) {
-    score += (config.econTarget - econ) * 10 * config.econBonusPerPoint;
+  if (input.ballsBowled >= 6 && econ < config.econTarget) {
+    // Scale by overs bowled so one dot ball cannot outscore a haul.
+    score += Math.min(30, (config.econTarget - econ) * (input.ballsBowled / 6) * config.econBonusPerPoint * 2);
   }
   score += input.maidens * config.maidenBonus;
   score += input.catches * config.catchPoint;
@@ -461,7 +519,7 @@ export function isHatTrick(
   if (seq.length < 3) return false;
   const bowler = seq[seq.length - 1].bowlerId;
   return seq.every(
-    (d) => d.bowlerId === bowler && d.isWicket && isLegalBall(d.extraType),
+    (d) => d.bowlerId === bowler && isDismissal(d) && isLegalDelivery(d),
   );
 }
 
@@ -476,42 +534,44 @@ export function replayCrease(
   deliveries: DeliveryLike[],
   openingStrikerId?: Id<"players">,
   openingNonStrikerId?: Id<"players">,
+  creaseEvents?: { afterCount: number; strikerId: Id<"players">; nonStrikerId: Id<"players"> }[],
 ): { strikerId?: Id<"players">; nonStrikerId?: Id<"players"> } {
   let striker = openingStrikerId;
   let nonStriker = openingNonStrikerId;
   let prevOver = 0;
-  for (const d of deliveries) {
-    if (d.overNumber !== prevOver && prevOver !== 0 && striker && nonStriker) {
-      const t = striker;
-      striker = nonStriker;
-      nonStriker = t;
+  const events = [...(creaseEvents ?? [])].sort((a,b)=>a.afterCount-b.afterCount);
+  const applyEvents = (count:number) => {
+    for (const e of events) if (e.afterCount === count) { striker=e.strikerId; nonStriker=e.nonStrikerId; }
+  };
+  applyEvents(0);
+  deliveries.forEach((d, idx) => {
+    if (!striker) striker = d.batsmanId;
+    if (!nonStriker && d.nonStrikerId) nonStriker = d.nonStrikerId;
+    if (d.overNumber !== prevOver && prevOver !== 0 && striker && nonStriker && isLegalDelivery(d)) {
+      const t = striker; striker = nonStriker; nonStriker = t;
     }
-    if (d.isWicket && d.newBatsmanId) {
-      // The replacement batter takes the crease of the DISMISSED batter. For
-      // a run-out of the non-striker the striker keeps strike — putting the
-      // new batter straight into the striker slot would rotate the wrong way.
-      if (d.dismissedBatterId && nonStriker && d.dismissedBatterId === nonStriker) {
-        nonStriker = d.newBatsmanId;
-      } else {
-        striker = d.newBatsmanId;
-      }
-    }
+    // Rotation first (crossing on the wicket ball), then replacement takes
+    // the dismissed batter's end.
     const rotateBy =
       d.runsScored +
       (d.extraType === EXTRA_TYPE.WIDE
-        // On a wide the first run is the automatic penalty (no running needed);
-        // only the ADDITIONAL running counts for strike rotation (Law 38.4).
         ? Math.max(0, d.extraRuns - 1)
         : d.extraType === EXTRA_TYPE.BYE || d.extraType === EXTRA_TYPE.LEGBYE
           ? d.extraRuns
-          : 0);
+          : d.extraType === EXTRA_TYPE.NOBALL
+            ? Math.max(0, d.extraRuns - 1)
+            : 0);
     if (rotateBy % 2 === 1 && striker && nonStriker) {
-      const t = striker;
-      striker = nonStriker;
-      nonStriker = t;
+      const t = striker; striker = nonStriker; nonStriker = t;
     }
-    prevOver = d.overNumber;
-  }
+    if ((d.isWicket || d.isRetirement) && d.newBatsmanId) {
+      const dismissed = d.dismissedBatterId ?? d.batsmanId;
+      if (nonStriker && dismissed === nonStriker) nonStriker = d.newBatsmanId;
+      else striker = d.newBatsmanId;
+    }
+    if (isLegalDelivery(d)) prevOver = d.overNumber;
+    applyEvents(idx+1);
+  });
   return { strikerId: striker, nonStrikerId: nonStriker };
 }
 
@@ -528,6 +588,8 @@ export interface BatterAgg {
     bowlerId?: Id<"players">;
     fielderId?: Id<"players">;
   } | null;
+  dismissals: number;
+  retiredHurt: boolean;
 }
 
 export function aggregateBatterStats(
@@ -544,6 +606,8 @@ export function aggregateBatterStats(
         fours: 0,
         sixes: 0,
         dismissal: null,
+        dismissals: 0,
+        retiredHurt: false,
       };
       map.set(playerId, e);
     }
@@ -551,13 +615,13 @@ export function aggregateBatterStats(
   };
   for (const d of deliveries) {
     const e = ensure(d.batsmanId);
-    // Wide: no ball faced and no bat runs. No-ball: no ball faced (batter runs
-    // still credit to the striker, matching career.ts which uses isLegalBall).
-    if (isLegalBall(d.extraType)) e.balls += 1;
+    if (isBallFaced(d)) e.balls += 1;
     e.runs += d.runsScored;
     if (d.runsScored === 4) e.fours += 1;
     if (d.runsScored === 6) e.sixes += 1;
-    if (d.isWicket && d.dismissedBatterId === d.batsmanId) {
+    if (d.wicketType === WICKET_TYPE.RETIRED_HURT && (d.dismissedBatterId ?? d.batsmanId) === d.batsmanId) e.retiredHurt = true;
+    if (isDismissal(d) && d.dismissedBatterId === d.batsmanId) {
+      e.dismissals += 1;
       e.dismissal = {
         wicketType: d.wicketType ?? WICKET_TYPE.RUN_OUT,
         bowlerId: d.bowlerId,
@@ -566,8 +630,12 @@ export function aggregateBatterStats(
     }
     // Run-out of the non-striker (dismissedBatterId ≠ batsmanId):
     // ensure the dismissed player has an entry and record their dismissal.
-    if (d.isWicket && d.dismissedBatterId && d.dismissedBatterId !== d.batsmanId) {
+    if (d.wicketType === WICKET_TYPE.RETIRED_HURT && d.dismissedBatterId && d.dismissedBatterId !== d.batsmanId) {
+      ensure(d.dismissedBatterId).retiredHurt = true;
+    }
+    if (isDismissal(d) && d.dismissedBatterId && d.dismissedBatterId !== d.batsmanId) {
       const de = ensure(d.dismissedBatterId);
+      de.dismissals += 1;
       de.dismissal = {
         wicketType: d.wicketType ?? WICKET_TYPE.RUN_OUT,
         bowlerId: d.bowlerId,
@@ -605,28 +673,28 @@ export function aggregateBowlerStats(
   // of per bowler) avoids counting bogus maidens when a bowler's partial overs
   // from different overs happen to sum to 6 balls.
   const overStats = new Map<
-    number,
+    string,
     { balls: number; runs: number; bowlerId: Id<"players"> }
   >();
   for (const d of deliveries) {
     const e = ensure(d.bowlerId);
-    const legal = isLegalBall(d.extraType);
+    const legal = isLegalDelivery(d);
     if (legal) e.balls += 1;
-    e.runs += d.totalRuns;
+    e.runs += bowlerRunsConceded(d);
     if (bowlerCredited(d)) e.wickets += 1;
-
-    let o = overStats.get(d.overNumber);
+    const key = `${d.inningsId ?? ""}:${d.overNumber}:${d.bowlerId}`;
+    let o = overStats.get(key);
     if (!o) {
       o = { balls: 0, runs: 0, bowlerId: d.bowlerId };
-      overStats.set(d.overNumber, o);
+      overStats.set(key, o);
     }
     if (legal) o.balls += 1;
-    o.runs += d.totalRuns;
+    o.runs += bowlerRunsConceded(d);
   }
   for (const o of overStats.values()) {
     // A maiden is an over where no runs were scored. Extras (wides/no-balls)
     // can extend the over beyond 6 legal balls, so allow ≥6.
-    if (o.balls >= 6 && o.runs === 0) {
+    if (o.balls === 6 && o.runs === 0) {
       const e = map.get(o.bowlerId);
       if (e) e.maidens += 1;
     }
@@ -679,10 +747,17 @@ export function aggregatePartnerships(
     curKey = pairKey(striker, nonStriker);
     cur.pair = [striker, nonStriker];
 
-    if (isLegalBall(d.extraType)) cur.balls += 1;
-    cur.runs += d.runsScored;
-
-    if (d.isWicket) {
+    if (isBallFaced(d)) cur.balls += 1;
+    cur.runs += d.totalRuns;
+    const rotateFirst =
+      d.runsScored +
+      (d.extraType === EXTRA_TYPE.WIDE ? Math.max(0, d.extraRuns - 1)
+        : d.extraType === EXTRA_TYPE.BYE || d.extraType === EXTRA_TYPE.LEGBYE ? d.extraRuns
+        : d.extraType === EXTRA_TYPE.NOBALL ? Math.max(0, d.extraRuns - 1) : 0);
+    if (rotateFirst % 2 === 1 && striker && nonStriker) {
+      const t = striker; striker = nonStriker; nonStriker = t;
+    }
+    if (d.isWicket || d.isRetirement) {
       pushCur();
       const dismissed = d.dismissedBatterId ?? d.batsmanId;
       const survivor = striker === dismissed ? nonStriker : striker;
@@ -690,19 +765,6 @@ export function aggregatePartnerships(
       nonStriker = survivor;
       cur = { pair: [striker ?? "", nonStriker ?? ""], runs: 0, balls: 0 };
       curKey = pairKey(striker, nonStriker);
-    } else {
-      const rotateBy =
-        d.runsScored +
-        (d.extraType === EXTRA_TYPE.WIDE
-          ? Math.max(0, d.extraRuns - 1)
-          : d.extraType === EXTRA_TYPE.BYE || d.extraType === EXTRA_TYPE.LEGBYE
-            ? d.extraRuns
-            : 0);
-      if (rotateBy % 2 === 1 && striker && nonStriker) {
-        const t = striker;
-        striker = nonStriker;
-        nonStriker = t;
-      }
     }
     prevOver = d.overNumber;
   }
@@ -741,8 +803,8 @@ export function aggregateOvers(deliveries: DeliveryLike[]): OverView[] {
       map.set(d.overNumber, o);
     }
     o.runs += d.totalRuns;
-    if (d.isWicket) o.wickets += 1;
-    if (isLegalBall(d.extraType)) o.legalBalls += 1;
+    if (isDismissal(d)) o.wickets += 1;
+    if (isLegalDelivery(d)) o.legalBalls += 1;
     o.balls.push(buildBallSymbol(d));
   }
   return [...map.entries()]
@@ -837,9 +899,17 @@ export function dlsParScore(
   totalOvers: number,
 ): number | null {
   const overs = Math.max(1, totalOvers);
-  const r1Used = 100 - dlsResourcePercent(overs - team1.ballsBowled / 6, team1.wickets);
+  // Normalise the 20-over table to this format: map overs remaining onto
+  // the equivalent fraction of a 20-over innings. All-out = no resources left.
+  const resourceLeft = (ballsBowled: number, wickets: number) => {
+    if (wickets >= 10) return 0;
+    const oversLeft = Math.max(0, overs - ballsBowled / 6);
+    return dlsResourcePercent((oversLeft / overs) * 20, wickets);
+  };
+  const startResource = dlsResourcePercent(20, 0); // 100
+  const r1Used = startResource - resourceLeft(team1.ballsBowled, team1.wickets);
   if (r1Used <= 0) return null;
-  const r2Used = 100 - dlsResourcePercent(overs - team2.ballsBowled / 6, team2.wickets);
+  const r2Used = startResource - resourceLeft(team2.ballsBowled, team2.wickets);
   if (r2Used <= 0) return null;
   return Math.max(0, Math.round((team1.totalRuns * r2Used) / r1Used));
 }
@@ -880,8 +950,8 @@ export function superOverWinnerId(
 
 export function computeSuperOverResult(
   teamNames: { batting3: string; batting4: string },
-  in3: { totalRuns: number; wickets: number },
-  in4: { totalRuns: number; wickets: number },
+  in3: { totalRuns: number; wickets: number; boundaries?: number },
+  in4: { totalRuns: number; wickets: number; boundaries?: number },
 ): string {
   if (in4.totalRuns >= in3.totalRuns + 1) {
     const hand = Math.max(1, 2 - in4.wickets);
@@ -890,6 +960,8 @@ export function computeSuperOverResult(
     }`;
   }
   if (in4.totalRuns === in3.totalRuns) {
+    const b3 = in3.boundaries ?? 0, b4 = in4.boundaries ?? 0;
+    if (b4 !== b3) return `${b4 > b3 ? teamNames.batting4 : teamNames.batting3} won the Super Over on boundary count-back (${Math.max(b3,b4)}-${Math.min(b3,b4)})`;
     return `Super Over tied — ${teamNames.batting3} & ${teamNames.batting4} share the honours`;
   }
   const margin = in3.totalRuns - in4.totalRuns;
@@ -1001,13 +1073,15 @@ export function matchPrediction(input: {
   if (in1 && battingName) {
     const ballsLeft = Math.max(0, totalBalls - in1.ballsBowled);
     const crr = in1.ballsBowled > 0 ? (in1.totalRuns / in1.ballsBowled) * 6 : 0;
-    const projected = Math.round(in1.totalRuns + (crr * ballsLeft) / 6);
+    const projected = in1.ballsBowled === 0 ? undefined : Math.round(in1.totalRuns + (crr * ballsLeft) / 6);
     const avg = input.avgFirstInnings;
-    const p = avg ? clamp(sigmoid(0.025 * (projected - avg)), 0.05, 0.95) : 0.5;
+    const p = avg && projected != null ? clamp(sigmoid(0.025 * (projected - avg)), 0.05, 0.95) : 0.5;
     const pct = Math.round(p * 100);
-    const summary = avg
+    const summary = avg && projected != null
       ? `${battingName} projected ${projected} (avg ${Math.round(avg)}) · ${pct}% to win`
-      : `${battingName} projected ${projected}`;
+      : projected != null
+        ? `${battingName} projected ${projected} at current rate`
+        : `${battingName} to bat — first innings`;
     return battingName === teamAName
       ? { teamA: pct, teamB: 100 - pct, summary, projected }
       : { teamA: 100 - pct, teamB: pct, summary, projected };

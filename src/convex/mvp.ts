@@ -223,10 +223,11 @@ export const getMatch = query({
       .query("innings")
       .withIndex("by_match", (q) => q.eq("matchId", matchId))
       .collect();
-    const deliveries = await ctx.db
+    const mainInnings = new Set(innings.filter((i) => i.number <= 2).map((i) => String(i._id)));
+    const deliveries = (await ctx.db
       .query("deliveries")
       .withIndex("by_match", (q) => q.eq("matchId", matchId))
-      .collect();
+      .collect()).filter((d) => mainInnings.has(String(d.inningsId)));
     const winner = await matchWinner(ctx, match);
     const teamMap = new Map<Id<"teams">, { name: string; shortCode: string; color: string }>();
     for (const inn of innings) {
@@ -298,10 +299,11 @@ export const getTournament = query({
         .query("innings")
         .withIndex("by_match", (q) => q.eq("matchId", m._id))
         .collect();
-      const deliveries = await ctx.db
+      const mainInnings = new Set(innings.filter((i) => i.number <= 2).map((i) => String(i._id)));
+      const deliveries = (await ctx.db
         .query("deliveries")
         .withIndex("by_match", (q) => q.eq("matchId", m._id))
-        .collect();
+        .collect()).filter((d) => mainInnings.has(String(d.inningsId)));
       const winner = await matchWinner(ctx, m);
       const playerIds = new Set<Id<"players">>();
       for (const d of deliveries) {

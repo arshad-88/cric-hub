@@ -174,8 +174,15 @@ const schema = defineSchema(
       endDate: v.optional(v.number()),
       bannerUrl: v.optional(v.string()),
       defaultOvers: v.optional(v.number()), // default overs per match
+      maxOversPerBowler: v.optional(v.number()), // default ceil(overs/5)
       active: v.boolean(), // the featured tournament on the landing page
       organizers: v.array(v.id("users")), // who may edit/score (creator first)
+      // Role tiers: creator (organizers[0]) owns delete/organizer management;
+      // entries here may mark co-organizers as "scorer" (score only).
+      organizerRoles: v.optional(v.array(v.object({
+        userId: v.id("users"),
+        role: v.union(v.literal("admin"), v.literal("scorer")),
+      }))),
     }).index("by_active", ["active"]),
 
     // teams (id, tournament_id, team_name, logo_url)
@@ -203,7 +210,7 @@ const schema = defineSchema(
       isPlayingXI: v.optional(v.boolean()), // selected for the match-day eleven
       isCaptain: v.optional(v.boolean()), // captain badge (also in the XI)
       isViceCaptain: v.optional(v.boolean()), // vice-captain badge
-    }).index("by_team", ["teamId"]),
+    }).index("by_team", ["teamId"]).index("by_phone", ["phone"]),
 
     // matches (id, tournament_id, team_a_id, team_b_id, status, toss, overs, stream_url)
     matches: defineTable({
@@ -222,6 +229,8 @@ const schema = defineSchema(
       streamUrl: v.optional(v.string()), // YouTube URL/ID or Twitch URL
       currentInningsId: v.optional(v.id("innings")),
       result: v.optional(v.string()), // computed result line once completed
+      winnerTeamId: v.optional(v.id("teams")), // authoritative winner (never parse result)
+      resultType: v.optional(v.string()), // win|tie|no-result|conceded|super-over
       superOver: v.optional(v.boolean()), // tied → one-over eliminator in progress
     })
       .index("by_tournament_status", ["tournamentId", "status"])
@@ -302,6 +311,8 @@ const schema = defineSchema(
       currentBidderTeamId: v.optional(v.id("auctionTeams")),
       bidEndsAt: v.optional(v.number()),
       soldCount: v.number(),
+      unsoldKeys: v.optional(v.array(v.string())), // returned to pool for re-offer
+      resolvedKeys: v.optional(v.array(v.string())), // sold or finally unsold
       // squad constraint config (validated on every bid / SOLD)
       maxOverseas: v.optional(v.number()),
       minWicketkeepers: v.optional(v.number()),
@@ -427,9 +438,27 @@ const schema = defineSchema(
       shotRegion: v.optional(v.string()),
       // shot type recorded with the region (drive, cut, pull, sweep, lofted…)
       shotType: v.optional(v.string()),
+      isRetirement: v.optional(v.boolean()), // retired-hurt event, no ball consumed
     })
       .index("by_innings", ["inningsId"])
-      .index("by_match", ["matchId"]),
+      .index("by_match", ["matchId"])
+      .index("by_batsman", ["batsmanId"])
+      .index("by_bowler", ["bowlerId"]),
+
+    // Manual crease corrections (swap strike / retired-hurt return) recorded
+    // as events so replay-from-deliveries preserves them.
+    creaseEvents: defineTable({
+      inningsId: v.id("innings"),
+      afterCount: v.number(), // deliveries count when correction was made
+      strikerId: v.id("players"),
+      nonStrikerId: v.id("players"),
+    }).index("by_innings", ["inningsId"]),
+
+    // OTP send attempts for rate limiting (email sign-in codes).
+    otpAttempts: defineTable({
+      email: v.string(),
+      sentAt: v.number(),
+    }).index("by_email", ["email"]),
 
     // Manual points overrides — lets the organizer edit a team's points table
     // entry (points, wins, losses, etc.) without modifying match data.

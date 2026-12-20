@@ -50,10 +50,17 @@ export const updateProfile = mutation({
   handler: async (ctx, { name, phone }) => {
     const user = await getCurrentUserAny(ctx);
     if (!user) throw new ConvexError("Sign in to continue.");
-    const normalized = phone ? normalizePhone(phone) : "";
+    const normalized = phone !== undefined ? normalizePhone(phone) : undefined;
+    if (normalized) {
+      if (!/^\+\d{10,15}$/.test(normalized)) throw new ConvexError("Enter a valid phone number.");
+      const clash = await ctx.db.query("users").withIndex("by_phone", (q) => q.eq("phone", normalized)).collect();
+      if (clash.some((u) => u._id !== user._id)) {
+        throw new ConvexError("That phone number is already linked to another account.");
+      }
+    }
     await ctx.db.patch(user._id, {
-      name: name && name.trim() ? name.trim() : user.name,
-      phone: normalized || user.phone,
+      name: name !== undefined ? (name.trim() || undefined) : user.name,
+      phone: normalized !== undefined ? (normalized || undefined) : user.phone,
     });
     return user._id;
   },
@@ -98,5 +105,40 @@ export const lookupByPhone = query({
       form,
       tournaments: tournamentIds,
     };
+  },
+});
+
+/**
+ * Delete my account (Play Store requirement): removes personal data,
+ * follows and push subscriptions, and removes me from organizer lists.
+ * Tournament/match history stays (it belongs to the tournament), but my
+ * name/phone/email are wiped. Creator-owned tournaments keep a deleted
+ * creator id so co-organizers can still administer them.
+ */
+export const deleteAccount = mutation({
+  args: { confirm: v.literal("DELETE") },
+  handler: async (ctx) => {
+    const user = await getCurrentUserAny(ctx);
+    if (!user) throw new ConvexError("Sign in to continue.");
+    const follows = await ctx.db.query("matchFollows").withIndex("by_user", (q) => q.eq("userId", user._id)).collect().catch(() => []);
+    for (const f of follows) await ctx.db.delete(f._id);
+    const subs = await ctx.db.query("pushSubscriptions").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
+    for (const s of subs) await ctx.db.delete(s._id);
+    const tournaments = await ctx.db.query("tournaments").collect();
+    for (const t of tournaments) {
+      if (t.organizers.includes(user._id) && t.organizers[0] !== user._id) {
+        await ctx.db.patch(t._id, {
+          organizers: t.organizers.filter((id) => id !== user._id),
+          organizerRoles: (t.organizerRoles ?? []).filter((r) => r.userId !== user._id),
+        });
+      }
+    }
+    // Auth accounts/sessions for this user.
+    const accounts = await ctx.db.query("authAccounts").collect();
+    for (const a of accounts) if ((a as { userId?: string }).userId === user._id) await ctx.db.delete(a._id);
+    const sessions = await ctx.db.query("authSessions").collect();
+    for (const s of sessions) if ((s as { userId?: string }).userId === user._id) await ctx.db.delete(s._id);
+    await ctx.db.delete(user._id);
+    return { deleted: true };
   },
 });

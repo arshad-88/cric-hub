@@ -66,6 +66,7 @@ export const list = query({
 
     // compact innings summary for cards (runs / wickets / overs per innings)
     const inningsSummary = new Map<string, string>();
+    const teamScores = new Map<string, Record<string, string>>();
     for (const m of filtered) {
       const innings = await ctx.db
         .query("innings")
@@ -81,6 +82,11 @@ export const list = query({
         })
         .join(" · ");
       inningsSummary.set(m._id, label);
+      const byTeam: Record<string, string> = {};
+      for (const i of innings.filter((x) => x.number <= 2)) {
+        byTeam[String(i.battingTeamId)] = `${i.totalRuns}/${i.wickets} (${Math.floor(i.ballsBowled / 6)}.${i.ballsBowled % 6})`;
+      }
+      teamScores.set(m._id, byTeam);
     }
 
     return sorted.map((m) => ({
@@ -92,7 +98,10 @@ export const list = query({
       stage: m.stage,
       startTime: m.startTime,
       streamUrl: m.streamUrl,
-      result: m.result,
+      result: m.result?.replace(/^\[CONCEDED\]\s*/, ""),
+      winnerTeamId: m.winnerTeamId ?? null,
+      staleLive: m.status === "LIVE" && Date.now() - m.startTime > 24 * 60 * 60 * 1000,
+      teamScores: teamScores.get(m._id) ?? {},
       inningsSummary: inningsSummary.get(m._id) ?? null,
       teamA: asLite(m.teamAId),
       teamB: asLite(m.teamBId),
@@ -116,6 +125,9 @@ export const create = mutation({
     if (args.teamAId === args.teamBId) {
       throw new Error("A team cannot play itself.");
     }
+    if (!Number.isInteger(args.overs) || args.overs < 1 || args.overs > 50) {
+      throw new Error("Overs must be a whole number between 1 and 50.");
+    }
     let tournamentId = args.tournamentId;
     if (!tournamentId) {
       const active = await getActiveTournament(ctx);
@@ -130,6 +142,10 @@ export const create = mutation({
     if (!teamA || !teamB) throw new Error("Team not found.");
     if (teamA.tournamentId !== tournamentId || teamB.tournamentId !== tournamentId) {
       throw new Error("Teams must belong to the same tournament.");
+    }
+    const existing = await ctx.db.query("matches").withIndex("by_tournament_status", (q) => q.eq("tournamentId", tournamentId)).collect();
+    if (existing.some((m) => m.startTime === args.startTime && ((m.teamAId === args.teamAId && m.teamBId === args.teamBId) || (m.teamAId === args.teamBId && m.teamBId === args.teamAId)))) {
+      throw new Error("That fixture already exists at this time.");
     }
     return await ctx.db.insert("matches", {
       tournamentId,
@@ -163,12 +179,14 @@ export const update = mutation({
     const match = await ctx.db.get(args.matchId);
     if (!match) throw new Error("Match not found.");
     await requireOrganizer(ctx, match.tournamentId);
+    if (args.overs !== undefined && (!Number.isInteger(args.overs) || args.overs < 1 || args.overs > 50)) throw new Error("Overs must be 1-50.");
+    if (match.status === "COMPLETED" && args.overs !== undefined && args.overs !== match.overs) throw new Error("Cannot change overs of a completed match.");
     await ctx.db.patch(args.matchId, {
       overs: args.overs ?? match.overs,
-      venue: args.venue !== undefined ? args.venue : match.venue,
+      venue: args.venue !== undefined ? (args.venue.trim() || undefined) : match.venue,
       stage: args.stage !== undefined ? args.stage : match.stage,
       startTime: args.startTime ?? match.startTime,
-      streamUrl: args.streamUrl !== undefined ? args.streamUrl : match.streamUrl,
+      streamUrl: args.streamUrl !== undefined ? (args.streamUrl.trim() || undefined) : match.streamUrl,
     });
     return args.matchId;
   },
@@ -196,6 +214,7 @@ export const setToss = mutation({
     const match = await ctx.db.get(matchId);
     if (!match) throw new Error("Match not found.");
     await requireOrganizer(ctx, match.tournamentId);
+    if (tossWinnerId !== match.teamAId && tossWinnerId !== match.teamBId) throw new Error("Toss winner must be one of the two teams.");
     await ctx.db.patch(matchId, { tossWinnerId, tossDecision });
     return matchId;
   },
@@ -243,6 +262,9 @@ export const setPlayingXI = mutation({
     if (teamAXI.length !== 11 || teamBXI.length !== 11) {
       throw new Error("Pick exactly 11 players for each team.");
     }
+    if (new Set(teamAXI).size !== 11 || new Set(teamBXI).size !== 11) {
+      throw new Error("A player cannot be picked twice in the XI.");
+    }
     const check = async (ids: Id<"players">[], teamId: Id<"teams">) => {
       for (const id of ids) {
         const p = await ctx.db.get(id);
@@ -284,6 +306,10 @@ export const setStatus = mutation({
     const match = await ctx.db.get(matchId);
     if (!match) throw new Error("Match not found.");
     await requireOrganizer(ctx, match.tournamentId);
+    const allowed: Record<string, string[]> = { UPCOMING: ["LIVE", "COMPLETED"], LIVE: ["COMPLETED"], COMPLETED: [] };
+    if (status !== match.status && !(allowed[match.status] ?? []).includes(status)) {
+      throw new Error(`Cannot move a ${match.status} match to ${status}.`);
+    }
     await ctx.db.patch(matchId, { status });
     return matchId;
   },

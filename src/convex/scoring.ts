@@ -11,7 +11,16 @@ import type { Id } from "./_generated/dataModel";
 import { requireOrganizer } from "./helpers";
 import {
   aggregatePartnerships,
+  ballLabel,
   BATTER_MILESTONES,
+  countWickets,
+  isBallFaced,
+  isDismissal,
+  isFreeHitNext,
+  isLegalDelivery,
+  matchWinnerTeamId,
+  maxBowlerOvers,
+  validateWicketExtra,
   BOWLER_HAULS,
   bowlerCredited,
   buildCommentary,
@@ -51,13 +60,11 @@ async function recomputeInnings(ctx: MutationCtx, inningsId: Id<"innings">) {
   if (!inn) return null;
   const deliveries = await getDeliveries(ctx, inningsId);
   const totalRuns = deliveries.reduce((s, d) => s + d.totalRuns, 0);
-  const wickets = deliveries.filter((d) => d.isWicket).length;
-  const ballsBowled = deliveries.filter((d) => isLegalBall(d.extraType)).length;
-  const crease = replayCrease(
-    deliveries,
-    inn.openingStrikerId,
-    inn.openingNonStrikerId,
-  );
+  const wickets = countWickets(deliveries);
+  const ballsBowled = deliveries.filter((d) => isLegalDelivery(d)).length;
+  const creaseEvents = await ctx.db.query("creaseEvents")
+    .withIndex("by_innings", (q) => q.eq("inningsId", inningsId)).collect();
+  const crease = replayCrease(deliveries, inn.openingStrikerId, inn.openingNonStrikerId, creaseEvents);
   await ctx.db.patch(inn._id, {
     totalRuns,
     wickets,
@@ -146,6 +153,7 @@ const recordDeliveryArgs = {
   newBatsmanId: v.optional(v.id("players")),
   shotRegion: v.optional(v.string()),
   shotType: v.optional(v.string()),
+  isRetirement: v.optional(v.boolean()),
 };
 type RecordDeliveryArgs = {
   matchId: Id<"matches">;
@@ -163,6 +171,7 @@ type RecordDeliveryArgs = {
   newBatsmanId?: Id<"players">;
   shotRegion?: string;
   shotType?: string;
+  isRetirement?: boolean;
 };
 
 const undoLastDeliveryArgs = {
@@ -361,47 +370,37 @@ export const setOpenersAndBowlerInternal = internalMutation({
 });
 
 /** Change the bowler (start of a new over). */
+async function assertBowlerAllowed(
+  ctx: MutationCtx,
+  inn: { _id: Id<"innings">; isSuperOver?: boolean },
+  match: { overs: number; tournamentId: Id<"tournaments"> },
+  bowlerId: Id<"players">,
+  deliveries: DeliveryLike[],
+) {
+  const legal = deliveries.filter((d) => isLegalDelivery(d));
+  const tournament = await ctx.db.get(match.tournamentId);
+  const capOvers = inn.isSuperOver ? 1 : maxBowlerOvers(match.overs, tournament?.maxOversPerBowler);
+  const bowled = legal.filter((d) => d.bowlerId === bowlerId).length;
+  if (bowled >= capOvers * 6) {
+    throw new Error(`That bowler has bowled their maximum ${capOvers} over${capOvers===1?"":"s"}.`);
+  }
+  if (legal.length > 0 && legal.length % 6 === 0) {
+    const prevOverBowlers = new Set(legal.slice(-6).map((d) => d.bowlerId));
+    if (prevOverBowlers.has(bowlerId)) {
+      throw new Error("That bowler bowled the previous over — a bowler can't bowl two in a row.");
+    }
+  }
+}
+
 async function setBowlerCore(ctx: MutationCtx, args: SetBowlerArgs) {
     const { inningsId, bowlerId } = args;
     const inn = await ctx.db.get(inningsId);
     if (!inn) throw new Error("Innings not found");
     await assertPlayerInTeam(ctx, bowlerId, inn.bowlingTeamId, "Bowler");
-
-    // Real-cricket rule: a bowler who bowled the previous over cannot bowl the
-    // immediate next over. We enforce this at the over boundary AND track the
-    // current over's bowler to prevent mid-over corrections from bypassing it.
+    const match = await ctx.db.get(inn.matchId);
+    if (!match) throw new Error("Match not found");
     const deliveries = await getDeliveries(ctx, inningsId);
-    if (deliveries.length > 0) {
-      const lastLegal = [...deliveries].reverse().find((d) => isLegalBall(d.extraType));
-      if (lastLegal) {
-        const lastOver = lastLegal.overNumber;
-        const prevOverBowlers = deliveries
-          .filter((d) => d.overNumber === lastOver - 1 && isLegalBall(d.extraType))
-          .map((d) => d.bowlerId);
-        const prevBowler = prevOverBowlers.length > 0 ? prevOverBowlers[prevOverBowlers.length - 1] : null;
-        // Over boundary: ball 1 of new over → always enforce
-        if (lastLegal.ballNumber === 1 && prevBowler === bowlerId) {
-          throw new Error(
-            "That bowler bowled the previous over — a bowler can't bowl two in a row.",
-          );
-        }
-        // Mid-over: balls 2–6 in same over already entered → check against
-        // the bowler already set for this over (prev-over bowler stored on the
-        // innings row). Prevents: enter ball 1 with X, then change to the
-        // previous-over bowler Y via mid-over correction.
-        if (lastLegal.ballNumber > 1 && lastLegal.overNumber === lastOver) {
-          const currentOverBowler = deliveries
-            .filter((d) => d.overNumber === lastOver && isLegalBall(d.extraType))
-            .map((d) => d.bowlerId)[0];
-          if (currentOverBowler && prevBowler === bowlerId) {
-            throw new Error(
-              "That bowler bowled the previous over — a bowler can't bowl two in a row.",
-            );
-          }
-        }
-      }
-    }
-
+    await assertBowlerAllowed(ctx, inn, match, bowlerId, deliveries);
     await ctx.db.patch(inningsId, { currentBowlerId: bowlerId });
     return inningsId;
 }
@@ -442,6 +441,8 @@ export const setBatsmen = mutation({
     if (strikerId === nonStrikerId) {
       throw new Error("Striker and non-striker must be different players.");
     }
+    const deliveries = await getDeliveries(ctx, inningsId);
+    await ctx.db.insert("creaseEvents", { inningsId, afterCount: deliveries.length, strikerId, nonStrikerId });
     await ctx.db.patch(inningsId, { strikerId, nonStrikerId });
     return inningsId;
   },
@@ -462,7 +463,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
 
     // ---- load current state (before validation) ---------------------------
     const deliveries = await getDeliveries(ctx, inn._id);
-    const wktsSoFar = deliveries.filter((d) => d.isWicket).length;
+    const wktsSoFar = countWickets(deliveries);
     const oversAllocated = inn.isSuperOver ? 1 : match.overs;
     if (
       inn.isSuperOver
@@ -479,8 +480,16 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
       throw new Error("The chase is already complete.");
     }
 
+    // Retired hurt is an event, not a ball and not a wicket.
+    const isRetirement = args.isRetirement || args.wicketType === WICKET_TYPE.RETIRED_HURT;
+    if (isRetirement) {
+      if (!args.dismissedBatterId || !args.newBatsmanId) {
+        throw new Error("Retired hurt needs the retiring batter and their replacement.");
+      }
+      args = { ...args, isWicket: false, isRetirement: true, runsScored: 0, extraType: EXTRA_TYPE.NONE, extraRuns: 0 };
+    }
     // ---- validation -------------------------------------------------------
-    if (args.runsScored < 0 || args.runsScored > 6 || args.extraRuns < 0) {
+    if (args.runsScored < 0 || args.runsScored > 6 || args.extraRuns < 0 || args.extraRuns > 12) {
       throw new Error("Invalid run count.");
     }
     if (args.extraType === EXTRA_TYPE.NONE) {
@@ -490,25 +499,30 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
       // are not credited to the batter — they are all extras. The extraRuns
       // field holds the TOTAL extras (1 penalty + any additional running).
       if (args.extraRuns < 1) throw new Error("A wide is worth at least 1 run.");
+      if (args.runsScored !== 0) throw new Error("Runs on a wide are extras, not bat runs.");
     } else if (args.extraType === EXTRA_TYPE.NOBALL) {
       if (args.extraRuns < 1) throw new Error("A no-ball is worth at least 1 run.");
     } else {
       if (args.runsScored !== 0) throw new Error("Byes are not credited to the batter.");
       if (args.extraRuns < 1) throw new Error("Byes must be at least 1 run.");
     }
+    const freeHit = isFreeHitNext(deliveries);
     if (args.isWicket) {
       if (!args.wicketType || !args.dismissedBatterId) {
         throw new Error("A wicket needs a type and the dismissed batter.");
       }
+      const matrixError = validateWicketExtra(args.wicketType, args.extraType, freeHit);
+      if (matrixError) throw new Error(matrixError);
       // Retired-out ends the innings the same as a regular dismissal. For
       // retired-hurt the batter may return, but a replacement still comes in.
       // The 10th wicket ends the innings, so no replacement is required.
-      if (wktsSoFar + 1 < 10 && !args.newBatsmanId) {
+      if (wktsSoFar + 1 < (inn.isSuperOver ? 2 : 10) && !args.newBatsmanId) {
         throw new Error("Pick the replacement batter who comes in next.");
       }
-    } else if (args.wicketType || args.dismissedBatterId || args.newBatsmanId || args.fielderId) {
+    } else if (!isRetirement && (args.wicketType || args.dismissedBatterId || args.newBatsmanId || args.fielderId)) {
       throw new Error("Wicket details supplied without a wicket.");
     }
+    await assertBowlerAllowed(ctx, inn, match, args.bowlerId, deliveries);
 
     await assertPlayerInTeam(ctx, args.bowlerId, inn.bowlingTeamId, "Bowler");
     await assertPlayerInTeam(ctx, args.batsmanId, inn.battingTeamId, "Batter");
@@ -524,13 +538,13 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
     let overNumber = 1;
     if (last) {
       const legalInLastOver = deliveries.filter(
-        (d) => d.overNumber === last.overNumber && isLegalBall(d.extraType),
+        (d) => d.overNumber === last.overNumber && isLegalDelivery(d),
       ).length;
       overNumber = legalInLastOver >= 6 ? last.overNumber + 1 : last.overNumber;
     }
     const ballNumber =
       deliveries.filter(
-        (d) => d.overNumber === overNumber && isLegalBall(d.extraType),
+        (d) => d.overNumber === overNumber && isLegalDelivery(d),
       ).length + 1;
 
     const totalRuns = args.runsScored + args.extraRuns;
@@ -543,9 +557,9 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
       ]);
 
     // ---- pre-ball context (commentary + milestone detection) ----------------
-    const overLabel = `${overNumber}.${ballNumber}`;
+    const overLabel = ballLabel({ overNumber, ballNumber, extraType: args.extraType });
     const teamRunsBefore = deliveries.reduce((s, d) => s + d.totalRuns, 0);
-    const teamWicketsBefore = deliveries.filter((d) => d.isWicket).length;
+    const teamWicketsBefore = countWickets(deliveries);
     const batterRunsBefore = deliveries
       .filter((d) => d.batsmanId === args.batsmanId)
       .reduce((s, d) => s + d.runsScored, 0);
@@ -563,9 +577,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
     const isHatTrickBall =
       legalTail.length === 2 &&
       legalTail.every((d) => d.isWicket && d.bowlerId === args.bowlerId);
-    const freeHit =
-      deliveries.length > 0 &&
-      deliveries[deliveries.length - 1].extraType === EXTRA_TYPE.NOBALL;
+    // freeHit computed during validation above
 
     const newDelivery: DeliveryLike = {
       ...args,
@@ -585,7 +597,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
       {
         overLabel,
         teamRuns: teamRunsAfter,
-        teamWickets: teamWicketsBefore + (args.isWicket ? 1 : 0),
+        teamWickets: teamWicketsBefore + (isDismissal(args) ? 1 : 0),
         target: inn.target ?? null,
         ballsLeft,
         isHatTrickBall,
@@ -613,6 +625,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
       newBatsmanId: args.newBatsmanId,
       shotRegion: args.shotRegion,
       shotType: args.shotType,
+      isRetirement: args.isRetirement || undefined,
       commentary,
     });
 
@@ -658,7 +671,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
         type: "milestone",
         title,
         message: `${batsmanDoc?.name ?? "?"} brings up ${batterM} — off ${
-          deliveries.filter((d) => d.batsmanId === args.batsmanId && isLegalBall(d.extraType)).length + (isLegalBall(args.extraType) ? 1 : 0)
+          deliveries.filter((d) => d.batsmanId === args.batsmanId && isBallFaced(d)).length + (isBallFaced(args) ? 1 : 0)
         } balls`,
       });
     }
@@ -674,7 +687,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
       await event({
         type: "milestone",
         title: `${haul}-WICKET HAUL!`,
-        message: `${bowlerDoc?.name ?? "?"} has ${haul} wickets — ${teamRunsAfter}/${teamWicketsBefore + (args.isWicket ? 1 : 0)}`,
+        message: `${bowlerDoc?.name ?? "?"} has ${haul} wickets — ${teamRunsAfter}/${teamWicketsBefore + (isDismissal(args) ? 1 : 0)}`,
       });
     }
 
@@ -821,7 +834,7 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
           ctx.db.get(in1.battingTeamId),
           ctx.db.get(in2.battingTeamId),
         ]);
-        if (in2.totalRuns === in1.totalRuns) {
+        if (in2.totalRuns === (in2.target ?? in1.totalRuns + 1) - 1) {
           // Tied → Super Over starts internally; the scorer opens it.
           await ctx.db.patch(match._id, {
             status: "LIVE",
@@ -855,9 +868,12 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
             target: in2.target ?? undefined,
           },
         );
+        const winnerTeamId = in2.totalRuns >= (in2.target ?? in1.totalRuns + 1) ? in2.battingTeamId : in1.battingTeamId;
         await ctx.db.patch(match._id, {
           status: "COMPLETED",
           result: result ?? undefined,
+          winnerTeamId,
+          resultType: "win",
           currentInningsId: inn._id,
         });
         await ctx.runMutation(internal.notifications.recordEvent, {
@@ -892,12 +908,14 @@ async function recordDeliveryCore(ctx: MutationCtx, args: RecordDeliveryArgs) {
         );
         const result = computeSuperOverResult(
           { batting3: b3?.name ?? "?", batting4: b4?.name ?? "?" },
-          { totalRuns: in3.totalRuns, wickets: in3.wickets },
-          { totalRuns: runsNow, wickets: wktsNow },
+          { totalRuns: in3.totalRuns, wickets: in3.wickets, boundaries: countBoundaries(b3Deliveries) },
+          { totalRuns: runsNow, wickets: wktsNow, boundaries: countBoundaries(b4Deliveries) },
         );
         await ctx.db.patch(match._id, {
           status: "COMPLETED",
           result,
+          winnerTeamId: winnerId ? (winnerId as Id<"teams">) : undefined,
+          resultType: winnerId ? "super-over" : "tie",
           superOver: true,
           currentInningsId: inn._id,
         });
@@ -980,8 +998,17 @@ async function undoLastDeliveryCore(
       if (deliveries.length === 0) throw new Error("Nothing to undo — no balls bowled.");
     }
 
-    await ctx.db.delete(deliveries[0]._id);
+    const undone = deliveries[0];
+    await ctx.db.delete(undone._id);
     const remaining = deliveries.slice(1);
+    // Retract notifications for the undone ball + stale crease corrections.
+    const events = await ctx.db.query("matchEvents").withIndex("by_match", (q) => q.eq("matchId", match._id)).collect();
+    const undoneLabel = ballLabel(undone);
+    for (const e of events) {
+      if (e.inningsNumber === target.number && e.overLabel === undoneLabel) await ctx.db.delete(e._id);
+    }
+    const creaseEvts = await ctx.db.query("creaseEvents").withIndex("by_innings", (q) => q.eq("inningsId", target._id)).collect();
+    for (const e of creaseEvts) if (e.afterCount > remaining.length) await ctx.db.delete(e._id);
 
     if (remaining.length === 0) {
       if (target.number === 1) {
@@ -989,7 +1016,7 @@ async function undoLastDeliveryCore(
         await ctx.db.patch(match._id, {
           status: "UPCOMING",
           currentInningsId: undefined,
-          result: undefined,
+          result: undefined, winnerTeamId: undefined, resultType: undefined, superOver: undefined,
         });
       } else {
         const all = await ctx.db
@@ -1041,8 +1068,11 @@ async function undoLastDeliveryCore(
         currentInningsId: target._id,
         result: undefined,
       });
-    } else if (match.status === "COMPLETED") {
-      await ctx.db.patch(match._id, { status: "LIVE", result: undefined });
+    } else if (match.status === "COMPLETED" || match.superOver) {
+      await ctx.db.patch(match._id, {
+        status: "LIVE", result: undefined, winnerTeamId: undefined, resultType: undefined,
+        superOver: target.number >= 3 ? true : undefined,
+      });
     }
     return { ok: true, reset: false };
 }
@@ -1092,8 +1122,8 @@ export const endInningsEarly = mutation({
 
     const deliveries = await getDeliveries(ctx, inningsId);
     const totalRuns = deliveries.reduce((s, d) => s + d.totalRuns, 0);
-    const wickets = deliveries.filter((d) => d.isWicket).length;
-    const ballsBowled = deliveries.filter((d) => isLegalBall(d.extraType)).length;
+    const wickets = countWickets(deliveries);
+    const ballsBowled = deliveries.filter((d) => isLegalDelivery(d)).length;
 
     // Update the innings with final stats
     await ctx.db.patch(inningsId, { totalRuns, wickets, ballsBowled });
@@ -1107,6 +1137,8 @@ export const endInningsEarly = mutation({
       await ctx.db.patch(matchId, {
         status: "COMPLETED",
         result: resultText,
+        winnerTeamId: undefined,
+        resultType: "no-result",
         currentInningsId: inningsId,
       });
       await ctx.runMutation(internal.notifications.recordEvent, {
@@ -1122,21 +1154,26 @@ export const endInningsEarly = mutation({
     if (inn.number === 2) {
       // Innings 2 ended early — compute result based on DLS or current state
       const in1 = deliveries.length > 0 ? await getFirstInnings(ctx, matchId) : null;
+      const target = inn.target ?? (in1 ? in1.totalRuns + 1 : 0);
       let resultText: string;
-      if (in1 && totalRuns >= (in1.totalRuns + 1)) {
+      let earlyWinner: Id<"teams"> | undefined;
+      if (in1 && totalRuns >= target) {
+        earlyWinner = inn.battingTeamId;
         const wktsLeft = 10 - wickets;
         resultText = `${(await ctx.db.get(inn.battingTeamId))?.name ?? "?"} won by ${wktsLeft} wicket${wktsLeft === 1 ? "" : "s"} (innings ended early: ${reason}).`;
-      } else if (in1 && totalRuns === in1.totalRuns) {
+      } else if (in1 && totalRuns === target - 1) {
         resultText = `Match tied (innings ended early: ${reason}). Both teams receive 1 point.`;
       } else {
-        const battingName = (await ctx.db.get(inn.battingTeamId))?.name ?? "?";
         const bowlingName = (await ctx.db.get(inn.bowlingTeamId))?.name ?? "?";
-        const margin = in1 ? in1.totalRuns - totalRuns : 0;
+        earlyWinner = inn.bowlingTeamId;
+        const margin = Math.max(0, target - 1 - totalRuns);
         resultText = `${bowlingName} won by ${margin} run${margin === 1 ? "" : "s"} (innings ended early: ${reason}).`;
       }
       await ctx.db.patch(matchId, {
         status: "COMPLETED",
         result: resultText,
+        winnerTeamId: earlyWinner,
+        resultType: earlyWinner ? "win" : "tie",
         currentInningsId: inningsId,
       });
       await ctx.runMutation(internal.notifications.recordEvent, {
@@ -1196,6 +1233,8 @@ export const endMatchConceded = mutation({
     await ctx.db.patch(matchId, {
       status: "COMPLETED",
       result: resultText,
+      winnerTeamId,
+      resultType: "conceded",
     });
     await ctx.runMutation(internal.notifications.recordEvent, {
       matchId,
@@ -1246,12 +1285,15 @@ export const returnRetiredHurtBatter = mutation({
     // Verify they are on the batting side
     await assertPlayerInTeam(ctx, playerId, inn.battingTeamId, "Player");
 
-    // Place them at the requested end
-    if (asStriker) {
-      await ctx.db.patch(inningsId, { strikerId: playerId });
-    } else {
-      await ctx.db.patch(inningsId, { nonStrikerId: playerId });
+    const newStriker = asStriker ? playerId : inn.strikerId;
+    const newNonStriker = asStriker ? inn.nonStrikerId : playerId;
+    if (newStriker && newNonStriker) {
+      await ctx.db.insert("creaseEvents", {
+        inningsId, afterCount: deliveries.length,
+        strikerId: newStriker, nonStrikerId: newNonStriker,
+      });
     }
+    await ctx.db.patch(inningsId, { strikerId: newStriker, nonStrikerId: newNonStriker });
 
     return { ok: true };
   },
@@ -1283,6 +1325,13 @@ export const setDLSTarget = mutation({
     if (revisedTarget < 1) throw new Error("Target must be at least 1.");
 
     await ctx.db.patch(inningsId, { target: revisedTarget });
+    if (inn.totalRuns >= revisedTarget) {
+      const bt = (await ctx.db.get(inn.battingTeamId))?.name ?? "?";
+      const resultText = `${bt} won by ${Math.max(0, 10 - inn.wickets)} wickets (DLS revised target ${revisedTarget} reached).`;
+      await ctx.db.patch(matchId, { status: "COMPLETED", result: resultText, winnerTeamId: inn.battingTeamId, resultType: "win" });
+      await ctx.runMutation(internal.notifications.recordEvent, { matchId, type: "result", title: "FULL TIME", message: resultText, inningsNumber: inn.number });
+      return { ok: true, target: revisedTarget, matchComplete: true, result: resultText };
+    }
 
     const btName = (await ctx.db.get(inn.battingTeamId))?.name ?? "?";
     const bwName = (await ctx.db.get(inn.bowlingTeamId))?.name ?? "?";
@@ -1374,5 +1423,53 @@ export const undoReturnBatter = mutation({
       throw new Error("This player is not currently at the crease.");
     }
     return { ok: true };
+  },
+});
+
+/** One-off backfill: derive winnerTeamId/resultType for completed matches
+ *  that predate the fields. Safe to re-run; never overwrites existing. */
+export const backfillWinners = internalMutation({
+  args: {},
+  handler: async (ctx) => {
+    const matches = await ctx.db.query("matches").collect();
+    let updated = 0;
+    for (const m of matches) {
+      if (m.status !== "COMPLETED" || m.winnerTeamId || m.resultType) continue;
+      const innings = await ctx.db.query("innings").withIndex("by_match", (q) => q.eq("matchId", m._id)).collect();
+      const in1 = innings.find((i) => i.number === 1);
+      const in2 = innings.find((i) => i.number === 2);
+      const in3 = innings.find((i) => i.number === 3);
+      const in4 = innings.find((i) => i.number === 4);
+      if (!in1 || !in2) {
+        await ctx.db.patch(m._id, { resultType: "no-result" });
+        updated += 1;
+        continue;
+      }
+      let winner: string | null = null;
+      let resultType: "win" | "tie" | "super-over" = "win";
+      if (in3 && in4) {
+        const boundaries = async (inn: typeof in3) => {
+          const ds = await ctx.db.query("deliveries").withIndex("by_innings", (q) => q.eq("inningsId", inn._id)).collect();
+          return ds.filter((d) => d.runsScored === 4 || d.runsScored === 6).length;
+        };
+        winner = superOverWinnerId(
+          { battingTeamId: in3.battingTeamId, totalRuns: in3.totalRuns, boundaries: await boundaries(in3) },
+          { battingTeamId: in4.battingTeamId, totalRuns: in4.totalRuns, boundaries: await boundaries(in4) },
+        );
+        resultType = winner ? "super-over" : "tie";
+      } else {
+        winner = matchWinnerTeamId(
+          { battingTeamId: in1.battingTeamId, totalRuns: in1.totalRuns, wickets: in1.wickets, ballsBowled: in1.ballsBowled, target: in1.target },
+          { battingTeamId: in2.battingTeamId, totalRuns: in2.totalRuns, wickets: in2.wickets, ballsBowled: in2.ballsBowled, target: in2.target },
+        );
+        resultType = winner ? "win" : "tie";
+      }
+      await ctx.db.patch(m._id, {
+        winnerTeamId: winner ? (winner as typeof m.teamAId) : undefined,
+        resultType,
+      });
+      updated += 1;
+    }
+    return { updated };
   },
 });

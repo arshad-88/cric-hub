@@ -1,4 +1,4 @@
-/* CrikHub push service worker.
+/* CricPulse push service worker.
  * Receives web-push payloads from the Convex backend and shows system
  * notifications; tapping one opens the match center. */
 const SW_VERSION = "crikhub-v2";
@@ -20,7 +20,7 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("push", (event) => {
-  let title = "CrikHub";
+  let title = "CricPulse";
   let body = "Live match update";
   let url = "/";
 
@@ -38,8 +38,8 @@ self.addEventListener("push", (event) => {
 
   const options = {
     body,
-    icon: "/logo.svg",
-    badge: "/logo.svg",
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
     tag: url,
     data: { url },
   };

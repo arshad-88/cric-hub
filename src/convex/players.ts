@@ -357,6 +357,9 @@ export const create = mutation({
     const team = await ctx.db.get(args.teamId);
     if (!team) throw new Error("Team not found.");
     await requireOrganizer(ctx, team.tournamentId);
+    if (!args.name.trim()) throw new Error("Player name is required.");
+    const phone = args.phone ? normalizePhone(args.phone) : undefined;
+    if (args.phone && !/^\+\d{10,15}$/.test(phone ?? "")) throw new Error("Enter a valid phone number.");
     const playerId = await ctx.db.insert("players", {
       teamId: args.teamId,
       name: args.name,
@@ -365,7 +368,7 @@ export const create = mutation({
       // broke phone-based identity: roster autofill and career merging compare
       // against the normalized number on the user account, so they silently
       // stopped matching.
-      phone: args.phone ? normalizePhone(args.phone) : undefined,
+      phone,
       role: args.role ?? "All-rounder",
       battingStyle: args.battingStyle,
       bowlingStyle: args.bowlingStyle,
@@ -399,9 +402,11 @@ export const update = mutation({
     const team = await ctx.db.get(player.teamId);
     if (!team) throw new Error("Team not found.");
     await requireOrganizer(ctx, team.tournamentId);
+    const newPhone = args.phone !== undefined ? (args.phone ? normalizePhone(args.phone) : undefined) : player.phone;
+    if (args.phone && !/^\+\d{10,15}$/.test(newPhone ?? "")) throw new Error("Enter a valid phone number.");
     await ctx.db.patch(args.playerId, {
-      name: args.name ?? player.name,
-      phone: args.phone ? normalizePhone(args.phone) : player.phone,
+      name: args.name?.trim() || player.name,
+      phone: newPhone,
       role: args.role ?? player.role ?? "All-rounder",
       battingStyle: args.battingStyle !== undefined ? args.battingStyle : player.battingStyle,
       bowlingStyle: args.bowlingStyle !== undefined ? args.bowlingStyle : player.bowlingStyle,

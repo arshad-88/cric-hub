@@ -3,7 +3,7 @@ import { useQuery } from "convex/react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
-import { SectionHeading, StatusPill } from "@/components/swiss";
+import { CardSkeleton, EmptyState, SectionHeading, StatusPill } from "@/components/swiss";
 import { cn } from "@/lib/utils";
 import { formatDate, type TournamentStatus } from "@/lib/format";
 import { ArrowRight, Calendar, MapPin, Users } from "lucide-react";
@@ -50,10 +50,10 @@ export default function Tournaments() {
           ))}
         </div>
 
-        {filtered.length === 0 ? (
-          <p className="border border-border bg-card px-4 py-14 text-center text-xs font-bold uppercase tracking-widest text-slate-500">
-            No tournaments in this bucket yet
-          </p>
+        {all === undefined ? (
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3"><CardSkeleton /><CardSkeleton /><CardSkeleton /></div>
+        ) : filtered.length === 0 ? (
+          <EmptyState title="No tournaments here yet" hint="Leagues will appear here once organizers create them." />
         ) : (
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((t) => (
@@ -112,7 +112,7 @@ function TournamentCardRow({
         }
       >
         <div className="absolute right-3 top-3">
-          <StatusPill status={status === "ACTIVE" ? "LIVE" : status === "UPCOMING" ? "UPCOMING" : "COMPLETED"} />
+          {status === "ACTIVE" ? <span className="inline-flex rounded-full bg-[#22c55e] px-2.5 py-0.5 micro-label text-[#052e16]">ACTIVE</span> : <StatusPill status={status === "UPCOMING" ? "UPCOMING" : "COMPLETED"} />}
         </div>
         <div>
           <p className="text-lg font-black uppercase leading-tight tracking-tight text-white">

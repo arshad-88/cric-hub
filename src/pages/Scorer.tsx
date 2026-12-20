@@ -307,12 +307,12 @@ export default function Scorer() {
       toast.error("Set the openers and the bowler first.");
       return;
     }
-    if (runs > 0) {
-      // ask which shot + which area of the ground (wagon wheel data)
+    if (runs >= 4) {
+      // boundaries only: ask shot + area (wagon wheel) without slowing singles
       setShotPending(runs);
       return;
     }
-    void recordShot(0);
+    void recordShot(runs);
   };
 
   const handleUndo = async () => {
@@ -522,9 +522,18 @@ export default function Scorer() {
                 </span>
               ) : (
                 <span className="score-nums border border-border bg-card px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest text-slate-400">
-                  Over {current.oversLabel} · {6 - (current.ballsBowled % 6 || 6)} balls left
+                  Over {current.oversLabel} · {6 - (current.ballsBowled % 6)} balls left in over
                 </span>
               )}
+              {(() => {
+                const balls = current.commentary ?? [];
+                const lastNonWide = [...balls].find((b) => b.extraType !== "wide");
+                return lastNonWide?.extraType === "noball" ? (
+                  <span className="inline-flex items-center gap-2 bg-[#22d3ee] px-3 py-1.5 text-[10px] font-extrabold uppercase tracking-widest text-[#083344]">
+                    Free hit
+                  </span>
+                ) : null;
+              })()}
               <button
                 type="button"
                 onClick={() => setBowlerOpen(true)}
@@ -554,7 +563,7 @@ export default function Scorer() {
 
             {/* keypad */}
             <div className="mt-3 grid grid-cols-4 gap-2">
-              {[0, 1, 2, 3, 4, 6].map((r) => (
+              {[0, 1, 2, 3, 4, 5, 6].map((r) => (
                 <button
                   key={r}
                   type="button"
@@ -744,18 +753,19 @@ export default function Scorer() {
                 matchId: match.id as Id<"matches">,
                 inningsId: current.id as Id<"innings">,
                 bowlerId: (bowler?._id ?? payload.bowlerId) as Id<"players">,
-                batsmanId: payload.dismissedBatterId as Id<"players">,
+                batsmanId: (striker?._id ?? payload.dismissedBatterId) as Id<"players">,
                 nonStrikerId: nonStriker?._id as Id<"players"> | undefined,
-                runsScored: 0,
-                extraType: "none",
-                extraRuns: 0,
-                isWicket: true,
+                runsScored: payload.runsScored,
+                extraType: payload.extraType,
+                extraRuns: payload.extraRuns,
+                isWicket: !payload.isRetirement,
+                isRetirement: payload.isRetirement,
                 wicketType: payload.wicketType,
                 dismissedBatterId: payload.dismissedBatterId as Id<"players">,
                 fielderId: payload.fielderId as Id<"players"> | undefined,
                 newBatsmanId: payload.newBatsmanId as Id<"players"> | undefined,
               });
-              toast.success("Wicket recorded.");
+              toast.success(payload.isRetirement ? "Retirement recorded — no wicket lost." : "Wicket recorded.");
               setWicketOpen(false);
             } catch (e) {
               toast.error(e instanceof Error ? e.message : "Could not record the wicket.");
@@ -1549,6 +1559,10 @@ function WicketDialog({
     newBatsmanId?: string;
     fielderId?: string;
     bowlerId: string;
+    runsScored: number;
+    extraType: "none" | "wide" | "noball" | "bye" | "legbye";
+    extraRuns: number;
+    isRetirement: boolean;
   }) => Promise<void>;
 }) {
   const [wicketType, setWicketType] = useState<WicketType>("Bowled");
@@ -1563,10 +1577,13 @@ function WicketDialog({
   );
   const [newBatsman, setNewBatsman] = useState("");
   const [fielder, setFielder] = useState("");
+  const [extraType, setExtraType] = useState<"none" | "wide" | "noball" | "bye" | "legbye">("none");
+  const [completedRuns, setCompletedRuns] = useState(0);
   const [busy, setBusy] = useState(false);
 
   // The 10th wicket ends a normal innings; a Super Over ends after 2 wickets.
-  const isFinalWicket = wicketsSoFar + 1 >= (superOver ? 2 : 10);
+  const isRetirement = wicketType === "Retired hurt";
+  const isFinalWicket = !isRetirement && wicketsSoFar + 1 >= (superOver ? 2 : 10);
   const needsFielder = wicketType === "Caught" || wicketType === "Run out" || wicketType === "Stumped";
   // Next batter: never someone already out, never the two at the crease.
   const excludedIds = new Set<string>([
@@ -1593,6 +1610,10 @@ function WicketDialog({
         newBatsmanId: isFinalWicket ? undefined : newBatsman,
         fielderId: fielder || undefined,
         bowlerId: "",
+        runsScored: isRetirement || extraType === "wide" || extraType === "bye" || extraType === "legbye" ? 0 : completedRuns,
+        extraType: isRetirement ? "none" : extraType,
+        extraRuns: isRetirement ? 0 : extraType === "none" ? 0 : extraType === "noball" ? 1 : Math.max(1, completedRuns),
+        isRetirement,
       });
     } finally {
       setBusy(false);
@@ -1624,6 +1645,26 @@ function WicketDialog({
               </button>
             ))}
           </div>
+          {!isRetirement && (
+            <div>
+              <MicroLabel className="mb-1 block text-slate-500">Ball type + completed runs</MicroLabel>
+              <div className="flex flex-wrap gap-1.5">
+                {(["none", "wide", "noball", "bye", "legbye"] as const).map((t) => (
+                  <button key={t} type="button" onClick={() => setExtraType(t)}
+                    className={cn("border px-2 py-1.5 text-[10px] font-extrabold uppercase", extraType === t ? "border-[#facc15] bg-[#facc15] text-[#422006]" : "border-border bg-card text-slate-400")}>
+                    {t === "none" ? "Legal" : t === "noball" ? "No-ball" : t === "legbye" ? "Leg-bye" : t}
+                  </button>
+                ))}
+                {[0, 1, 2, 3].map((n) => (
+                  <button key={n} type="button" onClick={() => setCompletedRuns(n)} aria-label={`${n} completed runs`}
+                    className={cn("score-nums border px-2.5 py-1.5 text-[11px] font-extrabold", completedRuns === n ? "border-[#22c55e] bg-[#22c55e] text-[#052e16]" : "border-border bg-card text-slate-400")}>
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">e.g. stumped off a wide = Wide + 1 · run out after 1 completed = Legal + 1</p>
+            </div>
+          )}
           <Picker label="Dismissed batter" value={dismissed} onChange={setDismissed} players={dismissedOptions} />
           {isFinalWicket ? (
             <p className="border border-[#facc15]/50 bg-[#422006]/40 px-3 py-2 text-[10px] font-bold uppercase tracking-widest text-[#facc15]">
@@ -1658,7 +1699,7 @@ function ExtraDialog({
   onCancel: () => void;
   onConfirm: (payload: { runsScored: number; extraRuns: number }) => Promise<void>;
 }) {
-  const [runs, setRuns] = useState(0);
+  const [runs, setRuns] = useState(type === "noball" ? 0 : 1);
   const [busy, setBusy] = useState(false);
 
   const label =
@@ -1694,8 +1735,8 @@ function ExtraDialog({
           </DialogTitle>
           <DialogDescription>{label}</DialogDescription>
         </DialogHeader>
-        <div className="grid grid-cols-5 gap-2 py-2">
-          {[0, 1, 2, 3, 4].map((n) => (
+        <div className="grid grid-cols-7 gap-2 py-2">
+          {[0, 1, 2, 3, 4, 5, 6].map((n) => (
             <button
               key={n}
               type="button"

@@ -3,6 +3,8 @@ import { ConvexError, v } from "convex/values";
 import {
   getActiveTournament,
   normalizePhone,
+  requireAdmin,
+  requireCreator,
   requireOrganizer,
   requireUser,
 } from "./helpers";
@@ -99,10 +101,14 @@ export const create = mutation({
     endDate: v.optional(v.number()),
     bannerUrl: v.optional(v.string()),
     defaultOvers: v.optional(v.number()),
+    maxOversPerBowler: v.optional(v.number()),
     makeActive: v.optional(v.boolean()),
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!args.name.trim()) throw new ConvexError("Tournament name is required.");
+    if (!Number.isInteger(args.year) || args.year < 2000 || args.year > 2100) throw new ConvexError("Enter a valid year.");
+    if (args.defaultOvers !== undefined && (!Number.isInteger(args.defaultOvers) || args.defaultOvers < 1 || args.defaultOvers > 50)) throw new ConvexError("Default overs must be 1-50.");
     let makeActive = args.makeActive ?? false;
     if (makeActive) {
       const current = await ctx.db
@@ -132,6 +138,7 @@ export const create = mutation({
       endDate: args.endDate,
       bannerUrl: args.bannerUrl,
       defaultOvers: args.defaultOvers,
+      maxOversPerBowler: args.maxOversPerBowler,
       active: makeActive,
       organizers: [user._id],
     });
@@ -151,19 +158,22 @@ export const update = mutation({
     endDate: v.optional(v.number()),
     bannerUrl: v.optional(v.string()),
     defaultOvers: v.optional(v.number()),
+    maxOversPerBowler: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
-    const { tournament } = await requireOrganizer(ctx, args.tournamentId);
+    const { tournament } = await requireAdmin(ctx, args.tournamentId);
+    const clear = (x: string | undefined, cur: string | undefined) => x === undefined ? cur : (x.trim() || undefined);
     await ctx.db.patch(args.tournamentId, {
       name: args.name ?? tournament.name,
       year: args.year ?? tournament.year,
-      description: args.description !== undefined ? args.description : tournament.description,
-      city: args.city !== undefined ? args.city : tournament.city,
+      description: clear(args.description, tournament.description),
+      city: clear(args.city, tournament.city),
       ballType: args.ballType !== undefined ? args.ballType : tournament.ballType,
       startDate: args.startDate !== undefined ? args.startDate : tournament.startDate,
       endDate: args.endDate !== undefined ? args.endDate : tournament.endDate,
-      bannerUrl: args.bannerUrl !== undefined ? args.bannerUrl : tournament.bannerUrl,
+      bannerUrl: clear(args.bannerUrl, tournament.bannerUrl),
       defaultOvers: args.defaultOvers !== undefined ? args.defaultOvers : tournament.defaultOvers,
+      maxOversPerBowler: args.maxOversPerBowler !== undefined ? args.maxOversPerBowler : tournament.maxOversPerBowler,
     });
     return args.tournamentId;
   },
@@ -178,7 +188,7 @@ export const update = mutation({
 export const remove = mutation({
   args: { tournamentId: v.id("tournaments") },
   handler: async (ctx, { tournamentId }) => {
-    await requireOrganizer(ctx, tournamentId);
+    await requireCreator(ctx, tournamentId);
 
     const teams = await ctx.db
       .query("teams")
@@ -233,7 +243,7 @@ export const remove = mutation({
 export const setActive = mutation({
   args: { tournamentId: v.id("tournaments") },
   handler: async (ctx, { tournamentId }) => {
-    const { user } = await requireOrganizer(ctx, tournamentId);
+    const { user } = await requireAdmin(ctx, tournamentId);
     const current = await ctx.db
       .query("tournaments")
       .withIndex("by_active", (q) => q.eq("active", true))
@@ -263,15 +273,17 @@ export const setActive = mutation({
  * access to the tournament. The number must belong to a registered user.
  */
 export const addOrganizer = mutation({
-  args: { tournamentId: v.id("tournaments"), phone: v.string() },
-  handler: async (ctx, { tournamentId, phone }) => {
-    const { tournament } = await requireOrganizer(ctx, tournamentId);
+  args: { tournamentId: v.id("tournaments"), phone: v.string(), role: v.optional(v.union(v.literal("admin"), v.literal("scorer"))) },
+  handler: async (ctx, { tournamentId, phone, role }) => {
+    const { tournament } = await requireCreator(ctx, tournamentId);
     const normalized = normalizePhone(phone);
     if (!normalized) throw new Error("Enter a valid phone number.");
-    const target = await ctx.db
+    const matches = await ctx.db
       .query("users")
       .withIndex("by_phone", (q) => q.eq("phone", normalized))
-      .first();
+      .collect();
+    if (matches.length > 1) throw new Error("That phone is linked to multiple accounts — ask them to fix their profile phone first.");
+    const target = matches[0];
     if (!target) {
       throw new Error(
         `No account found for ${phone} — ask them to sign in with that number first.`,
@@ -280,6 +292,7 @@ export const addOrganizer = mutation({
     if (!tournament.organizers.some((id) => id === target._id)) {
       await ctx.db.patch(tournamentId, {
         organizers: [...tournament.organizers, target._id],
+        organizerRoles: [...(tournament.organizerRoles ?? []), { userId: target._id, role: role ?? "admin" }],
       });
     }
     return target._id;
@@ -290,13 +303,14 @@ export const addOrganizer = mutation({
 export const removeOrganizer = mutation({
   args: { tournamentId: v.id("tournaments"), userId: v.id("users") },
   handler: async (ctx, { tournamentId, userId }) => {
-    const { tournament } = await requireOrganizer(ctx, tournamentId);
+    const { tournament } = await requireCreator(ctx, tournamentId);
     if (tournament.organizers[0] === userId) {
       throw new Error("The tournament creator cannot be removed.");
     }
     if (tournament.organizers.some((id) => id === userId)) {
       await ctx.db.patch(tournamentId, {
         organizers: tournament.organizers.filter((id) => id !== userId),
+        organizerRoles: (tournament.organizerRoles ?? []).filter((r) => r.userId !== userId),
       });
     }
     return tournamentId;

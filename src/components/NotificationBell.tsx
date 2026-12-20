@@ -73,8 +73,8 @@ export function NotificationBell() {
       <PopoverTrigger asChild>
         <button
           type="button"
-          aria-label="Match alerts"
-          className="relative inline-flex size-8 items-center justify-center border border-border bg-card text-slate-300 transition-colors hover:border-[#22c55e] hover:text-white"
+          aria-label={unread > 0 ? `Match alerts, ${unread > 9 ? "9+" : unread} unread` : "Match alerts"}
+          className="relative inline-flex size-11 rounded-full items-center justify-center border border-border bg-card text-slate-300 transition-colors hover:border-[#22c55e] hover:text-white"
         >
           <Bell className="size-4" />
           {unread > 0 && (

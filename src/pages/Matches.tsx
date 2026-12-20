@@ -1,10 +1,10 @@
 import { api } from "@/convex/_generated/api";
 import { useQuery } from "convex/react";
 import { useState } from "react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { MatchCard } from "@/components/MatchCard";
-import { SectionHeading } from "@/components/swiss";
+import { CardSkeleton, EmptyState, SectionHeading } from "@/components/swiss";
 import { cn } from "@/lib/utils";
 import type { Id } from "@/convex/_generated/dataModel";
 
@@ -20,6 +20,7 @@ const FILTERS: { key: "ALL" | MatchStatus; label: string }[] = [
 export default function Matches() {
   // test {
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const tournamentParam = searchParams.get("tournament");
   const [filter, setFilter] = useState<"ALL" | MatchStatus>("ALL");
   const all = useQuery(
@@ -54,9 +55,17 @@ export default function Matches() {
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-10">
         <SectionHeading index="01" title={heading} className="mb-2" />
         <p className="mb-6 text-xs uppercase tracking-widest text-slate-500">
-          {liveCount} live · {upcomingCount} upcoming · {completedCount} completed
+          {all === undefined ? "Loading fixtures…" : `${liveCount} live · ${upcomingCount} upcoming · ${completedCount} completed`}
         </p>
 
+        <div className="mb-4">
+          <label className="micro-label text-slate-500" htmlFor="tournament-select">Tournament</label>
+          <select id="tournament-select" value={tournamentParam ?? ""} onChange={(e) => navigate(e.target.value ? `/matches?tournament=${e.target.value}` : "/matches")}
+            className="mt-1 block min-h-11 w-full max-w-md rounded-xl border border-border bg-card px-3 text-sm text-foreground sm:w-auto">
+            <option value="">{activeTournament ? `Featured: ${activeTournament.name}` : "Featured tournament"}</option>
+            {(tournaments ?? []).map((t) => <option key={t.id} value={t.id}>{t.name} {t.year}</option>)}
+          </select>
+        </div>
         <div className="mb-6 flex flex-wrap items-center gap-2">
           {FILTERS.map((f) => (
             <button
@@ -67,7 +76,7 @@ export default function Matches() {
                 "micro-label border px-3 py-2 transition-colors",
                 filter === f.key
                   ? f.key === "LIVE"
-                    ? "border-[#ef4444] bg-[#ef4444] text-white"
+                    ? "border-[#b91c1c] bg-[#b91c1c] text-white"
                     : "border-[#22c55e] bg-[#22c55e] text-[#052e16]"
                   : "border-border bg-card text-slate-400 hover:text-white",
               )}
@@ -77,10 +86,10 @@ export default function Matches() {
           ))}
         </div>
 
-        {filtered.length === 0 ? (
-          <p className="border border-border bg-card px-4 py-14 text-center text-xs font-bold uppercase tracking-widest text-slate-500">
-            No {filter === "ALL" ? "" : filter.toLowerCase() + " "}matches yet
-          </p>
+        {all === undefined ? (
+          <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3"><CardSkeleton /><CardSkeleton /><CardSkeleton /></div>
+        ) : filtered.length === 0 ? (
+          <EmptyState title={`No ${filter === "ALL" ? "" : filter.toLowerCase() + " "}matches yet`} hint="Fixtures will appear here once the organizer schedules them." />
         ) : (
           <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((m) => (

@@ -23,6 +23,7 @@ import type * as matches from "../matches.js";
 import type * as mvp from "../mvp.js";
 import type * as notifications from "../notifications.js";
 import type * as notificationsPush from "../notificationsPush.js";
+import type * as otp from "../otp.js";
 import type * as players from "../players.js";
 import type * as scheduler from "../scheduler.js";
 import type * as scorecard from "../scorecard.js";
@@ -55,6 +56,7 @@ declare const fullApi: ApiFromModules<{
   mvp: typeof mvp;
   notifications: typeof notifications;
   notificationsPush: typeof notificationsPush;
+  otp: typeof otp;
   players: typeof players;
   scheduler: typeof scheduler;
   scorecard: typeof scorecard;

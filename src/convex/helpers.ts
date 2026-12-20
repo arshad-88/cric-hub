@@ -79,3 +79,22 @@ export function normalizePhone(input: string): string {
   if (digits.length === 12 && digits.startsWith("91")) return `+${digits}`;
   return `+${digits}`;
 }
+
+/** Creator = organizers[0]; only creator deletes / manages organizers. */
+export const requireCreator = async (ctx: Ctx, tournamentId: Id<"tournaments">) => {
+  const { user, tournament } = await requireOrganizer(ctx, tournamentId);
+  if (tournament.organizers[0] !== user._id) {
+    throw new ConvexError("Only the tournament creator can do that.");
+  }
+  return { user, tournament };
+};
+
+/** Admin = creator or co-organizer not restricted to scorer role. */
+export const requireAdmin = async (ctx: Ctx, tournamentId: Id<"tournaments">) => {
+  const { user, tournament } = await requireOrganizer(ctx, tournamentId);
+  const role = tournament.organizerRoles?.find((r) => r.userId === user._id)?.role;
+  if (tournament.organizers[0] !== user._id && role === "scorer") {
+    throw new ConvexError("Scorers can score matches but cannot change tournament settings.");
+  }
+  return { user, tournament };
+};

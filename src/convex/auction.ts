@@ -23,7 +23,7 @@ import {
   formFromDeliveries,
   type DeliveriesRow,
 } from "./career";
-import { requireUser, type Ctx } from "./helpers";
+import { getCurrentUserAny, requireUser, type Ctx } from "./helpers";
 import { IPL_PLAYERS, type IplStatLine } from "./iplCatalog";
 
 // ---- shared shapes ---------------------------------------------------------
@@ -82,7 +82,7 @@ export const list = query({
         title: r.title,
         hostName: r.hostName,
         status: r.status,
-        roomCode: r.roomCode,
+        roomCode: undefined,
         purse: r.purse,
         squadSize: r.squadSize,
         playersCount: r.pool.length,
@@ -121,8 +121,11 @@ export const get = query({
       bowlers: sold.filter((s) => s.role === "Bowler").length,
       overseas: sold.filter((s) => s.nationality === "OS").length,
     });
+    const viewer = await getCurrentUserAny(ctx);
+    const canSeeCode = !!viewer && (viewer._id === auction.hostId || teams.some((t) => t.ownerId === viewer._id));
     return {
       ...auction,
+      roomCode: canSeeCode ? auction.roomCode : "", 
       teams: teams.map((t) => ({
         _id: t._id,
         ownerId: t.ownerId,
@@ -162,6 +165,7 @@ export const getByCode = query({
 
 function roleLabel(role: string): string {
   if (role === "Batsman") return "Batter";
+  if (role === "Wicketkeeper") return "Wicketkeeper";
   if (role === "All-rounder") return "All-rounder";
   return "Bowler";
 }
@@ -264,6 +268,9 @@ export const create = mutation({
   },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    if (!(args.purse > 0) || !Number.isInteger(args.squadSize) || args.squadSize < 1 || args.squadSize > 30) {
+      throw new Error("Purse must be positive and squad size 1-30.");
+    }
     const title = args.title.trim() || (args.mode === "ipl" ? "IPL Mega Auction" : "Local Auction");
 
     let pool: PoolPlayer[];
@@ -319,12 +326,15 @@ export const create = mutation({
 
 /** Join an open room with a team name. */
 export const join = mutation({
-  args: { auctionId: v.id("auctions"), teamName: v.string() },
-  handler: async (ctx, { auctionId, teamName }) => {
+  args: { auctionId: v.id("auctions"), teamName: v.string(), code: v.optional(v.string()) },
+  handler: async (ctx, { auctionId, teamName, code }) => {
     const user = await requireUser(ctx);
     const auction = await ctx.db.get(auctionId);
     if (!auction) throw new Error("Room not found.");
     if (auction.status === "COMPLETED") throw new Error("This auction has already finished.");
+    if (user._id !== auction.hostId && (code ?? "").replace(/\D/g, "") !== auction.roomCode) {
+      throw new Error("Enter the 6-digit join code from the host.");
+    }
 
     const teams = await ctx.db
       .query("auctionTeams")
@@ -333,6 +343,7 @@ export const join = mutation({
     if (teams.some((t) => t.ownerId === user._id)) {
       throw new Error("You already have a team in this room.");
     }
+    if (teams.length >= 16) throw new Error("This room is full (16 teams).");
     const color = TEAM_COLORS[teams.length % TEAM_COLORS.length];
     await ctx.db.insert("auctionTeams", {
       auctionId,
@@ -400,8 +411,22 @@ export const placeBid = mutation({
       .collect();
     const mine = teams.find((t) => t.ownerId === user._id);
     if (!mine) throw new Error("Join the room with a team before bidding.");
-    if (amount <= auction.currentBid) throw new Error("Your bid must be higher than the current bid.");
-    if (amount > mine.purseRemaining) throw new Error("Your team does not have enough purse left.");
+    const player = auction.pool[auction.currentIndex];
+    if (auction.currentBidderTeamId == null) {
+      if (amount < auction.currentBid) throw new Error("First bid must be at least the base price.");
+    } else if (amount <= auction.currentBid) {
+      throw new Error("Your bid must be higher than the current bid.");
+    }
+    if (mine.sold.length >= auction.squadSize) throw new Error("Your squad is already full.");
+    const maxOverseas = auction.maxOverseas ?? 8;
+    if (player.nationality === "OS" && mine.sold.filter((x) => x.nationality === "OS").length >= maxOverseas) {
+      throw new Error("Overseas limit reached for your squad.");
+    }
+    const slotsAfter = Math.max(0, auction.squadSize - mine.sold.length - 1);
+    const minBase = Math.min(...auction.pool.map((p) => p.basePrice));
+    if (amount > mine.purseRemaining - slotsAfter * minBase) {
+      throw new Error(`Keep at least ${slotsAfter * minBase} lakh reserve for your remaining ${slotsAfter} squad slots.`);
+    }
 
     await ctx.db.patch(auctionId, {
       currentBid: amount,
@@ -486,10 +511,17 @@ async function finishPlayerCore(
     }
   }
 
-  const soldCount = auction.soldCount + 1;
-  const completed = soldCount >= auction.pool.length;
+  const wasSold = sold && bidderTeamId != null;
+  const soldCount = auction.soldCount + (wasSold ? 1 : 0);
+  const resolvedKeys = [...new Set([...(auction.resolvedKeys ?? []), player.key])];
+  const unsoldKeys = wasSold
+    ? (auction.unsoldKeys ?? []).filter((k) => k !== player.key)
+    : [...new Set([...(auction.unsoldKeys ?? []), player.key])];
+  const completed = resolvedKeys.length >= auction.pool.length && unsoldKeys.length === 0;
   await ctx.db.patch(auctionId, {
     soldCount,
+    resolvedKeys,
+    unsoldKeys,
     currentIndex: undefined,
     currentBid: undefined,
     currentBidderTeamId: undefined,
@@ -497,7 +529,7 @@ async function finishPlayerCore(
     status: completed ? "COMPLETED" : "LIVE",
     updatedAt: Date.now(),
   });
-  return { completed, sold: sold && bidderTeamId != null };
+  return { completed, sold: wasSold };
 }
 
 /** Auctioneer only: sell to the highest bidder, or send unsold. */
@@ -540,11 +572,12 @@ export const tickAutoPilot = internalMutation({
 
     // Nothing on the block → call the next player (or finish the room).
     if (auction.currentIndex == null) {
-      if (auction.soldCount >= auction.pool.length) {
+      const next = nextUnresolvedIndex(auction);
+      if (next == null) {
         await ctx.db.patch(auctionId, { status: "COMPLETED", updatedAt: Date.now() });
         return;
       }
-      await startPlayerCore(ctx, auctionId, auction.soldCount);
+      await startPlayerCore(ctx, auctionId, next);
       return;
     }
 
@@ -562,13 +595,9 @@ export const tickAutoPilot = internalMutation({
         await finishPlayerCore(ctx, auctionId, false, true).catch(() => {});
       }
       const after = await ctx.db.get(auctionId);
-      if (
-        after &&
-        after.status === "LIVE" &&
-        after.currentIndex == null &&
-        after.soldCount < after.pool.length
-      ) {
-        await startPlayerCore(ctx, auctionId, after.soldCount);
+      if (after && after.status === "LIVE" && after.currentIndex == null) {
+        const next = nextUnresolvedIndex(after);
+        if (next != null) await startPlayerCore(ctx, auctionId, next);
       }
       return;
     }
@@ -588,5 +617,41 @@ export const tickAllAutoPilot = internalMutation({
         auctionId: a._id,
       });
     }
+  },
+});
+
+function nextUnresolvedIndex(auction: { pool: PoolPlayer[]; resolvedKeys?: string[]; unsoldKeys?: string[] }): number | null {
+  const resolved = new Set(auction.resolvedKeys ?? []);
+  const unsold = new Set(auction.unsoldKeys ?? []);
+  const fresh = auction.pool.findIndex((p) => !resolved.has(p.key));
+  if (fresh >= 0) return fresh;
+  const reoffer = auction.pool.findIndex((p) => unsold.has(p.key));
+  return reoffer >= 0 ? reoffer : null;
+}
+
+/** Host only: delete the room and its teams. */
+export const remove = mutation({
+  args: { auctionId: v.id("auctions") },
+  handler: async (ctx, { auctionId }) => {
+    const user = await requireUser(ctx);
+    const auction = await ctx.db.get(auctionId);
+    if (!auction) return { deleted: false };
+    if (auction.hostId !== user._id) throw new Error("Only the host can delete this room.");
+    const teams = await ctx.db.query("auctionTeams").withIndex("by_auction", (q) => q.eq("auctionId", auctionId)).collect();
+    for (const t of teams) await ctx.db.delete(t._id);
+    await ctx.db.delete(auctionId);
+    return { deleted: true };
+  },
+});
+
+/** Leave a room (removes your team; host should delete instead). */
+export const leave = mutation({
+  args: { auctionId: v.id("auctions") },
+  handler: async (ctx, { auctionId }) => {
+    const user = await requireUser(ctx);
+    const teams = await ctx.db.query("auctionTeams").withIndex("by_auction", (q) => q.eq("auctionId", auctionId)).collect();
+    const mine = teams.find((t) => t.ownerId === user._id);
+    if (mine) await ctx.db.delete(mine._id);
+    return { left: !!mine };
   },
 });

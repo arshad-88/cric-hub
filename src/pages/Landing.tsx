@@ -93,7 +93,7 @@ export default function Landing() {
                 className="inline-flex items-center gap-2 border-2 border-[#22d3ee] px-5 py-3 text-xs font-black uppercase tracking-widest text-[#22d3ee] transition-colors hover:bg-[#22d3ee] hover:text-[#083344]"
               >
                 <Play className="size-4" />
-                {live ? "Watch the live final" : "Browse tournaments"}
+                {live ? "Watch the live match" : "Browse tournaments"}
               </Link>
               <Link
                 to="/auth"
@@ -105,7 +105,7 @@ export default function Landing() {
           </motion.div>
 
           <div className="mt-12 grid grid-cols-2 gap-px border border-border bg-border sm:grid-cols-4">
-            <StatBlock value={teams?.length ?? "—"} label="Teams this season" />
+            <StatBlock value={teams?.length ?? "—"} label="Teams (featured league)" />
             <StatBlock value={liveMatches?.length ?? "—"} label="Live now" />
             <StatBlock value={upcoming?.length ?? "—"} label="Upcoming" />
             <StatBlock value={completed?.length ?? "—"} label="Played" />

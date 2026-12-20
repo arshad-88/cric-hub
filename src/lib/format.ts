@@ -158,7 +158,12 @@ export interface MatchRow {
   teamA?: TeamLite | null;
   teamB?: TeamLite | null;
   superOver?: boolean;
+  winnerTeamId?: string | null;
+  staleLive?: boolean;
+  teamScores?: Record<string, string>;
 }
+
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 export interface PointsRow {
   team: TeamLite;

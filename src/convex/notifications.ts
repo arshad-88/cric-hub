@@ -260,19 +260,23 @@ export const unfollowMatch = mutation({
 export const subscribePush = mutation({
   args: { endpoint: v.string(), auth: v.string(), p256dh: v.string() },
   handler: async (ctx, { endpoint, auth, p256dh }) => {
-    const userId = await getAuthUserId(ctx);
+    const userId = await requireUserId(ctx);
+    let url: URL;
+    try { url = new URL(endpoint); } catch { throw new Error("Invalid push endpoint."); }
+    if (url.protocol !== "https:" || endpoint.length > 2048 || !auth || !p256dh) throw new Error("Invalid push subscription.");
     const existing = await ctx.db
       .query("pushSubscriptions")
       .withIndex("by_endpoint", (q) => q.eq("endpoint", endpoint))
       .first();
     if (existing) {
-      await ctx.db.patch(existing._id, { auth, p256dh, userId: userId ?? undefined });
+      if (existing.userId && existing.userId !== userId) throw new Error("This device subscription belongs to another account.");
+      await ctx.db.patch(existing._id, { auth, p256dh, userId });
     } else {
       await ctx.db.insert("pushSubscriptions", {
         endpoint,
         auth,
         p256dh,
-        userId: userId ?? undefined,
+        userId,
       });
     }
     return true;
@@ -282,11 +286,12 @@ export const subscribePush = mutation({
 export const unsubscribePush = mutation({
   args: { endpoint: v.string() },
   handler: async (ctx, { endpoint }) => {
+    const userId = await requireUserId(ctx);
     const existing = await ctx.db
       .query("pushSubscriptions")
       .withIndex("by_endpoint", (q) => q.eq("endpoint", endpoint))
       .first();
-    if (existing) await ctx.db.delete(existing._id);
+    if (existing && (!existing.userId || existing.userId === userId)) await ctx.db.delete(existing._id);
     return true;
   },
 });

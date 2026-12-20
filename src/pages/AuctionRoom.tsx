@@ -334,7 +334,7 @@ export default function AuctionRoom() {
                 )}
               </p>
               <p className="score-nums mt-1 text-[10px] font-bold text-slate-500">
-                {inr(t.purseRemaining)} left · {t.soldCount}/{t.squadSize} · OS {t.squad?.overseas ?? 0}/{t.maxOverseas ?? 8}
+                {inr(t.purseRemaining)} left · {t.soldCount}/{t.squadSize} · Overseas {t.squad?.overseas ?? 0}/{t.maxOverseas ?? 8}
               </p>
             </div>
           ))}
@@ -474,12 +474,13 @@ function JoinPanel({ auctionId }: { auctionId: Id<"auctions"> }) {
   const { user } = useAuth();
   const join = useMutation(api.auction.join);
   const [name, setName] = useState(user?.name ? `${user.name}'s XI` : "");
+  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
 
   const submit = async () => {
     setBusy(true);
     try {
-      await join({ auctionId, teamName: name });
+      await join({ auctionId, teamName: name, code });
       toast.success("You're in the auction — go get your players!");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Could not join.");
@@ -501,9 +502,14 @@ function JoinPanel({ auctionId }: { auctionId: Id<"auctions"> }) {
           placeholder="My XI"
         />
       </div>
+      <div className="w-36">
+        <Label className="text-[11px] font-bold uppercase tracking-widest text-slate-500">Join code</Label>
+        <Input className="mt-1 h-10 rounded-none border-border bg-panel text-xs tracking-[0.3em] text-slate-200" value={code}
+          onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} placeholder="6-digit" inputMode="numeric" />
+      </div>
       <Button
         type="button"
-        disabled={busy}
+        disabled={busy || code.length !== 6}
         onClick={submit}
         className="h-10 rounded-none bg-[#22c55e] px-4 text-[10px] font-black uppercase tracking-widest text-[#052e16] hover:bg-[#facc15] hover:text-[#422006]"
       >
@@ -533,7 +539,7 @@ function SetupPanel({
             purse each. When your friends have joined, call the first player to
             the block.
           </p>
-          <CallNextButton roomId={room._id} nextIndex={room.soldCount} />
+          <CallNextButton roomId={room._id} nextIndex={nextPoolIndex(room)} label={(room.resolvedKeys?.length ?? 0) > 0 ? "Call next player" : "Call first player"} />
         </>
       ) : (
         <>
@@ -549,6 +555,15 @@ function SetupPanel({
       )}
     </div>
   );
+}
+
+function nextPoolIndex(room: RoomView): number {
+  const resolved = new Set(room.resolvedKeys ?? []);
+  const fresh = room.pool.findIndex((p) => !resolved.has(p.key));
+  if (fresh >= 0) return fresh;
+  const unsold = new Set(room.unsoldKeys ?? []);
+  const reoffer = room.pool.findIndex((p) => unsold.has(p.key));
+  return reoffer >= 0 ? reoffer : room.pool.length - 1;
 }
 
 function CallNextButton({
@@ -642,6 +657,8 @@ interface RoomView {
   currentBidderName: string | null;
   bidEndsAt?: number;
   soldCount: number;
+  resolvedKeys?: string[];
+  unsoldKeys?: string[];
   autoPilot?: boolean;
   updatedAt: number;
   teams: TeamView[];
@@ -674,6 +691,7 @@ function LiveBlock({
 
   const myPurse = myTeam?.purseRemaining ?? 0;
   const bidChips = [
+    ...(room.currentBidderTeamId ? [] : [room.currentBid ?? current.basePrice]),
     (room.currentBid ?? 0) + 5,
     (room.currentBid ?? 0) + 10,
     (room.currentBid ?? 0) + 25,
@@ -874,6 +892,8 @@ function StatCell({
 }
 
 function PoolGrid({ room }: { room: RoomView }) {
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<"all" | "available" | "sold" | "unsold">("all");
   const soldMap = new Map<string, { team: string; color: string; price: number }>();
   for (const t of room.teams) {
     for (const s of t.sold) {
@@ -883,8 +903,22 @@ function PoolGrid({ room }: { room: RoomView }) {
   return (
     <div className="mt-8">
       <MicroLabel className="mb-3 block text-slate-500">Player pool — {room.pool.length} players</MicroLabel>
+      <div className="mb-3 flex flex-wrap gap-2">
+        <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search player…" aria-label="Search player pool"
+          className="h-11 max-w-xs rounded-xl border-border bg-card text-sm" />
+        {(["all", "available", "sold", "unsold"] as const).map((f) => (
+          <button key={f} type="button" onClick={() => setFilter(f)}
+            className={cn("min-h-11 rounded-full border px-3 text-xs font-bold capitalize", filter === f ? "border-[#22c55e] bg-[#22c55e] text-[#052e16]" : "border-border bg-card text-slate-400")}>{f}</button>
+        ))}
+      </div>
       <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-8">
         {room.pool.map((p, i) => {
+          const unsold = (room.unsoldKeys ?? []).includes(p.key);
+          const sale0 = soldMap.get(p.key);
+          if (query && !p.name.toLowerCase().includes(query.toLowerCase())) return null;
+          if (filter === "sold" && !sale0) return null;
+          if (filter === "unsold" && !unsold) return null;
+          if (filter === "available" && (sale0 || unsold)) return null;
           const sale = soldMap.get(p.key);
           const isCurrent = room.currentIndex === i;
           return (
@@ -912,8 +946,8 @@ function PoolGrid({ room }: { room: RoomView }) {
               ) : (
                 <>
                   <p className="truncate text-[10px] font-bold text-slate-400">{p.name}</p>
-                  <p className="mt-0.5 text-[8px] font-bold uppercase tracking-wider text-slate-600">
-                    {isCurrent ? "ON THE BLOCK" : p.role}
+                  <p className="mt-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    {isCurrent ? "ON THE BLOCK" : unsold ? "UNSOLD — re-offer" : `${p.role} · ${inr(p.basePrice)}`}
                   </p>
                 </>
               )}
@@ -1025,7 +1059,7 @@ function TeamsSquadsBoard({ room }: { room: RoomView }) {
                   Squad {t.soldCount}/{t.squadSize}
                 </span>
                 <span>
-                  OS {t.squad?.overseas ?? 0}/{t.maxOverseas}
+                  Overseas {t.squad?.overseas ?? 0}/{t.maxOverseas}
                 </span>
                 <span>WK {t.squad?.wicketkeepers ?? 0}</span>
                 <span>Bat {t.squad?.batters ?? 0}</span>

@@ -13,12 +13,14 @@ import {
   aggregateOvers,
   aggregatePartnerships,
   buildBallSymbol,
+  ballLabel,
   buildCommentary,
   computeMatchResult,
+  isDismissal,
+  isLegalDelivery,
   dlsParScore,
   formatOvers,
   isInningsComplete,
-  isLegalBall,
   isSuperOverComplete,
   matchPrediction,
   matchWinnerTeamId,
@@ -131,6 +133,7 @@ export const get = query({
       if (inn.strikerId) playerIds.add(inn.strikerId);
       if (inn.nonStrikerId) playerIds.add(inn.nonStrikerId);
       if (inn.currentBowlerId) playerIds.add(inn.currentBowlerId);
+      for (const pid of [...(match.teamAXI ?? []), ...(match.teamBXI ?? [])]) playerIds.add(pid);
       const playerDocs = (
         await Promise.all([...playerIds].map((id) => ctx.db.get(id)))
       ).filter((p) => p !== null);
@@ -144,16 +147,15 @@ export const get = query({
       deliveries.forEach((d, i) => {
         if (!firstAppearance.has(d.batsmanId)) firstAppearance.set(d.batsmanId, i);
       });
-      const batters = [...batterAgg.values()].sort((a, b) => {
-        const isA = a.playerId === inn.strikerId;
-        const isB = b.playerId === inn.strikerId;
-        if (isA !== isB) return isA ? -1 : 1;
-        const na = a.playerId === inn.nonStrikerId;
-        const nb = b.playerId === inn.nonStrikerId;
-        if (na !== nb) return na ? -1 : 1;
-        return (firstAppearance.get(a.playerId) ?? 999) -
-          (firstAppearance.get(b.playerId) ?? 999);
-      }).map((b) => {
+      // Ensure crease batters who have not faced a ball still appear.
+      for (const pid of [inn.strikerId, inn.nonStrikerId, inn.openingStrikerId, inn.openingNonStrikerId]) {
+        if (pid && !batterAgg.has(pid)) {
+          batterAgg.set(pid, { playerId: pid, runs: 0, balls: 0, fours: 0, sixes: 0, dismissal: null, dismissals: 0, retiredHurt: false });
+        }
+      }
+      const batters = [...batterAgg.values()].sort((a, b) =>
+        (firstAppearance.get(a.playerId) ?? 999) - (firstAppearance.get(b.playerId) ?? 999),
+      ).map((b) => {
         const player = playerMap.get(b.playerId);
         let dismissalTextOut: string | null = null;
         let status: "batting" | "out" | "notOut" = "notOut";
@@ -172,6 +174,8 @@ export const get = query({
           );
         } else if (b.playerId === inn.strikerId || b.playerId === inn.nonStrikerId) {
           status = "batting";
+        } else if (b.retiredHurt) {
+          dismissalTextOut = "retired hurt";
         }
         return {
           playerId: b.playerId,
@@ -198,12 +202,12 @@ export const get = query({
           e = { dots: 0, wides: 0, noballs: 0 };
           bowlerDetail.set(d.bowlerId, e);
         }
-        if (isLegalBall(d.extraType) && !d.isWicket && d.totalRuns === 0) e.dots += 1;
-        if (d.extraType === EXTRA_TYPE.WIDE) e.wides += d.extraRuns;
-        if (d.extraType === EXTRA_TYPE.NOBALL) e.noballs += d.extraRuns;
+        if (isLegalDelivery(d) && d.totalRuns === 0) e.dots += 1;
+        if (d.extraType === EXTRA_TYPE.WIDE) e.wides += 1;
+        if (d.extraType === EXTRA_TYPE.NOBALL) e.noballs += 1;
       }
       const bowlers = [...bowlerAgg.values()]
-        .filter((b) => b.balls > 0)
+        .filter((b) => b.balls > 0 || (bowlerDetail.get(b.playerId)?.wides ?? 0) + (bowlerDetail.get(b.playerId)?.noballs ?? 0) > 0)
         .sort((a, b) => b.balls - a.balls || b.wickets - a.wickets)
         .map((b) => ({
           playerId: b.playerId,
@@ -231,7 +235,7 @@ export const get = query({
         });
         return {
           key: d._id,
-          overLabel: `${d.overNumber}.${d.ballNumber}`,
+          overLabel: ballLabel(d),
           symbol: sym.symbol,
           kind: sym.kind,
           text,
@@ -259,12 +263,12 @@ export const get = query({
         let wkts = 0;
         for (const d of deliveries) {
           run += d.totalRuns;
-          if (d.isWicket) {
+          if (isDismissal(d)) {
             wkts += 1;
             fow.push({
               score: run,
               wickets: wkts,
-              overLabel: `${d.overNumber}.${d.ballNumber}`,
+              overLabel: ballLabel(d),
               batterName: d.dismissedBatterId
                 ? playerMap.get(d.dismissedBatterId)?.name ?? "?"
                 : playerMap.get(d.batsmanId)?.name ?? "?",
@@ -306,7 +310,7 @@ export const get = query({
       const wagonWheel = deliveries
         .filter((d) => d.runsScored > 0 && d.shotRegion)
         .map((d) => ({
-          overLabel: `${d.overNumber}.${d.ballNumber}`,
+          overLabel: ballLabel(d),
           runs: d.runsScored,
           region: d.shotRegion!,
           shotType: d.shotType,
@@ -325,7 +329,7 @@ export const get = query({
       // Bowler who bowled the most recently completed over — used by the
       // scorer to enforce the real-cricket rule that a bowler can't bowl two
       // overs in a row (they're excluded from the next-over picker).
-      const legalDeliveries = deliveries.filter((d) => isLegalBall(d.extraType));
+      const legalDeliveries = deliveries.filter((d) => isLegalDelivery(d));
       let lastOverBowlerId: Id<"players"> | null = null;
       if (legalDeliveries.length >= 6) {
         const lastCompletedOver = Math.floor(legalDeliveries.length / 6);
@@ -365,7 +369,7 @@ export const get = query({
           : null;
 
       const ballsLeft =
-        inn.target != null ? match.overs * 6 - inn.ballsBowled : null;
+        inn.target != null ? (inn.isSuperOver ? 6 : match.overs * 6) - inn.ballsBowled : null;
       inningsViews.push({
         id: inn._id,
         number: inn.number,
@@ -383,6 +387,9 @@ export const get = query({
         bowler: inn.currentBowlerId ? (playerMap.get(inn.currentBowlerId) ?? null) : null,
         lastOverBowlerId,
         batters,
+        yetToBat: ((inn.battingTeamId === match.teamAId ? match.teamAXI : match.teamBXI) ?? [])
+          .filter((pid) => !batterAgg.has(pid))
+          .map((pid) => ({ playerId: pid, name: playerMap.get(pid)?.name ?? "Unknown" })),
         bowlers,
         recentBalls: ballViews.slice(-8),
         commentary: [...ballViews].reverse(),
@@ -396,7 +403,7 @@ export const get = query({
         isCurrent,
         isComplete,
         crr: runRate(inn.totalRuns, inn.ballsBowled),
-        rrr: requiredRunRate(inn.target, inn.totalRuns, match.overs, inn.ballsBowled),
+        rrr: requiredRunRate(inn.target, inn.totalRuns, inn.isSuperOver ? 1 : match.overs, inn.ballsBowled),
       });
     }
 
@@ -459,8 +466,8 @@ export const get = query({
         0,
       );
 
-    let winnerTeamId: string | null = null;
-    if (match.status === "COMPLETED" && in1 && in2) {
+    let winnerTeamId: string | null = match.winnerTeamId ?? null;
+    if (!winnerTeamId && match.status === "COMPLETED" && in1 && in2) {
       if (in3 && in4) {
         winnerTeamId = superOverWinnerId(
           {

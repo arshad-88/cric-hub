@@ -47,7 +47,7 @@ export function PointsTable({
         {["P", "W", "L", "T", "NRR", "Pts"].map((h) => (
           <span
             key={h}
-            className="score-nums w-8 text-right text-[9px] font-bold uppercase tracking-widest text-slate-400"
+            className="score-nums w-10 text-right text-[11px] font-bold uppercase tracking-widest text-slate-400"
           >
             {h}
           </span>
@@ -83,7 +83,7 @@ export function PointsTable({
             <span className="score-nums w-8 text-right text-xs font-semibold text-[#22c55e]">{r.won}</span>
             <span className="score-nums w-8 text-right text-xs font-semibold text-slate-400">{r.lost}</span>
             <span className="score-nums w-8 text-right text-xs font-semibold text-slate-400">{r.tied}</span>
-            <span className="score-nums w-8 text-right text-xs font-semibold text-slate-500">
+            <span className="score-nums w-14 text-right text-xs font-semibold text-slate-400">
               {r.nrr.toFixed(3)}
             </span>
             <span

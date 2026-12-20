@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CricPulse</string>
+    <string name="title_activity_main">CricPulse</string>
+    <string name="package_name">app.cricpulse.cricket</string>
+    <string name="custom_url_scheme">app.cricpulse.cricket</string>
+</resources>

@@ -1,14 +1,14 @@
 import { useAuth } from "@/hooks/use-auth";
 import { api } from "@/convex/_generated/api";
 import { useQuery } from "convex/react";
-import { Link, useNavigate } from "react-router";
+import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { BallChip, MicroLabel } from "@/components/swiss";
 import { NotificationBell } from "@/components/NotificationBell";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { cn } from "@/lib/utils";
 import { useSoundEnabled } from "@/hooks/use-sound";
 import { formatOvers } from "@/lib/format";
-import { LogIn, Plus, Volume2, VolumeX } from "lucide-react";
+import { BarChart3, Home, LogIn, Plus, Trophy, User, Volleyball, Volume2, VolumeX } from "lucide-react";
 import type { Id } from "@/convex/_generated/dataModel";
 
 // ---- live ticker (LED departure-board marquee) -----------------------------
@@ -37,10 +37,10 @@ export function LiveTicker() {
 
   const loop = [...items, ...items];
   return (
-    <div className="overflow-hidden border-b border-border bg-[#ef4444] text-white">
+    <div className="overflow-hidden border-b border-border bg-[#b91c1c] text-white">
       <div className="ticker-track py-1.5">
         {loop.map((item, i) => (
-          <span key={i} className="flex shrink-0 items-center gap-3 px-4">
+          <span key={i} aria-hidden={i >= items.length} className="flex shrink-0 items-center gap-3 px-4">
             <span className="size-1.5 rounded-full bg-white/70" aria-hidden />
             <span className="whitespace-nowrap text-[11px] font-bold uppercase tracking-widest">
               {item}
@@ -71,31 +71,29 @@ export function SiteHeader() {
       <div className="h-0.5 bg-gradient-to-r from-[#22c55e] via-[#facc15] to-[#22d3ee]" aria-hidden />
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3">
         <Link to="/" className="group flex items-center gap-2.5">
-          <span className="flex size-9 items-center justify-center bg-gradient-to-br from-[#22c55e] to-[#16a34a] text-lg font-black text-[#052e16] led-green">
-            C
-          </span>
-          <span className="text-xl font-black uppercase leading-none tracking-tight text-white">
+          <img src="/icon-192.png" alt="" className="size-9 rounded-[10px]" />
+          <span className="text-lg font-black uppercase leading-none tracking-tight text-white sm:text-xl">
             Cric<span className="text-[#22c55e] led-green">Pulse</span>
           </span>
         </Link>
 
         <nav className="hidden items-center gap-6 md:flex">
           {NAV.map((n) => (
-            <Link
+            <NavLink
               key={n.to}
               to={n.to}
-              className="micro-label border-b-2 border-transparent pb-1 text-slate-400 transition-colors hover:border-[#22c55e] hover:text-white"
+              className={({ isActive }) => cn("micro-label border-b-2 pb-1 transition-colors hover:text-white", isActive ? "border-[#22c55e] text-white" : "border-transparent text-slate-400")}
             >
               {n.label}
-            </Link>
+            </NavLink>
           ))}
         </nav>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
           <ThemeToggle />
-          <SoundToggle />
+          <span className="hidden min-[420px]:inline-flex"><SoundToggle /></span>
           <NotificationBell />
-          {!isLoading &&
+          {isLoading ? <span className="h-9 w-16 animate-pulse rounded-lg bg-card sm:w-24" aria-hidden /> :
             (isAuthenticated ? (
               <>
                 <span className="micro-label hidden max-w-36 truncate text-slate-500 md:inline">
@@ -131,24 +129,6 @@ export function SiteHeader() {
         </div>
       </div>
 
-      {/* mobile nav row */}
-      <nav className="flex items-center gap-5 overflow-x-auto border-t border-border/60 px-4 py-2 md:hidden">
-        {NAV.map((n) => (
-          <Link
-            key={n.to}
-            to={n.to}
-            className="micro-label shrink-0 text-slate-400 hover:text-white"
-          >
-            {n.label}
-          </Link>
-        ))}
-        <Link
-          to={isAuthenticated ? "/dashboard" : "/auth"}
-          className="micro-label shrink-0 text-[#22c55e]"
-        >
-          {isAuthenticated ? "My Hub" : "Sign in"}
-        </Link>
-      </nav>
 
       <LiveTicker />
     </header>
@@ -165,7 +145,7 @@ function SoundToggle() {
       title={enabled ? "Mute match sounds" : "Unmute match sounds"}
       aria-label={enabled ? "Mute match sounds" : "Unmute match sounds"}
       className={cn(
-        "inline-flex size-8 items-center justify-center border transition-colors",
+        "inline-flex size-11 items-center justify-center rounded-full border transition-colors",
         enabled
           ? "border-border bg-card text-slate-300 hover:border-[#22c55e] hover:text-[#22c55e]"
           : "border-border bg-card text-slate-600 hover:border-[#ef4444] hover:text-[#ef4444]",
@@ -178,15 +158,41 @@ function SoundToggle() {
 
 // ---- footer ----------------------------------------------------------------
 
+export function MobileBottomNav() {
+  const { isAuthenticated } = useAuth();
+  const location = useLocation();
+  if (location.pathname.startsWith("/scorer/") || location.pathname.startsWith("/auction/")) return null;
+  const items = [
+    { to: "/", label: "Home", icon: Home, end: true },
+    { to: "/matches", label: "Matches", icon: Volleyball, end: false },
+    { to: "/tournaments", label: "Leagues", icon: Trophy, end: false },
+    { to: "/leaderboard", label: "Stats", icon: BarChart3, end: false },
+    { to: isAuthenticated ? "/dashboard" : "/auth", label: "My Hub", icon: User, end: false },
+  ];
+  return (
+    <nav aria-label="Primary" className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-panel/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
+      <div className="grid grid-cols-5">
+        {items.map((item) => (
+          <NavLink key={item.label} to={item.to} end={item.end}
+            className={({ isActive }) => cn("flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] font-bold", isActive ? "text-[#22c55e]" : "text-slate-400")}>
+            <item.icon className="size-5" aria-hidden />
+            {item.label}
+          </NavLink>
+        ))}
+      </div>
+    </nav>
+  );
+}
+
 export function SiteFooter() {
   return (
+    <>
+    <MobileBottomNav />
     <footer className="mt-16 border-t border-border bg-panel">
       <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:grid-cols-3">
         <div>
           <div className="flex items-center gap-2">
-            <span className="flex size-8 items-center justify-center bg-gradient-to-br from-[#22c55e] to-[#16a34a] text-base font-black text-[#052e16]">
-              C
-            </span>
+            <img src="/icon-192.png" alt="" className="size-8 rounded-lg" />
             <span className="text-base font-black uppercase tracking-tight text-white">
               Cric<span className="text-[#22c55e]">Pulse</span>
             </span>
@@ -216,13 +222,15 @@ export function SiteFooter() {
       </div>
       <div className="border-t border-border">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3 text-[10px] font-bold uppercase tracking-widest text-slate-600">
-          <span>© 2026 CricPulse</span>
+          <span>© 2026 CricPulse · <Link className="hover:text-[#22c55e]" to="/privacy">Privacy</Link> · <Link className="hover:text-[#22c55e]" to="/terms">Terms</Link></span>
           <span className="flex items-center gap-1.5">
             <BallChip symbol="6" kind="boundary" size="sm" />
             Community cricket. Broadcast live.
           </span>
         </div>
       </div>
+      <div className="h-16 md:hidden" aria-hidden />
     </footer>
+    </>
   );
 }

@@ -102,13 +102,19 @@ export const getDetail = query({
     let wins = 0;
     let losses = 0;
     let ties = 0;
+    let noResults = 0;
     for (const m of completed) {
-      const r = m.result ?? "";
-      const tied = r.includes("tied");
-      const won = !tied && /won/i.test(r) && !r.includes(team.name);
-      if (tied) ties += 1;
-      else if (won) wins += 1;
-      else losses += 1;
+      if (m.winnerTeamId) {
+        if (m.winnerTeamId === teamId) wins += 1; else losses += 1;
+      } else if (m.resultType === "no-result") noResults += 1;
+      else if (m.resultType === "tie" || (m.result ?? "").toLowerCase().includes("tied")) ties += 1;
+      else {
+        // Legacy rows without winnerTeamId: exact-name prefix before " won".
+        const name = (m.result ?? "").match(/^(.+?)\s+won\b/)?.[1]?.trim();
+        if (name === team.name) wins += 1;
+        else if (name) losses += 1;
+        else noResults += 1;
+      }
     }
     const totals = inningsRows.map((i) => {
       const phase = (start: number, end: number) => {
@@ -153,9 +159,9 @@ export const getDetail = query({
       tournament,
       captain: captain ? { _id: captain._id, name: captain.name } : null,
       coach: team.coach ?? null,
-      players: players.sort((a, b) => a.name.localeCompare(b.name)),
-      playingXI: playingXI.sort((a, b) => a.name.localeCompare(b.name)),
-      bench: bench.sort((a, b) => a.name.localeCompare(b.name)),
+      players: players.sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ ...p, phone: undefined })),
+      playingXI: playingXI.sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ ...p, phone: undefined })),
+      bench: bench.sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ ...p, phone: undefined })),
       matches: matches.map((m) => ({
         id: m._id,
         status: m.status,
@@ -169,6 +175,7 @@ export const getDetail = query({
         wins,
         losses,
         ties,
+        noResults,
         winPct: completed.length > 0 ? Number(((wins / completed.length) * 100).toFixed(1)) : 0,
         highest,
         lowest,

@@ -58,7 +58,7 @@ export function StatusPill({
     return (
       <span
         className={cn(
-          "inline-flex items-center gap-1.5 bg-[#ef4444] px-2 py-0.5 micro-label text-white glow-red",
+          "inline-flex items-center gap-1.5 rounded-full bg-[#b91c1c] px-2.5 py-0.5 micro-label text-white",
           className,
         )}
       >
@@ -72,7 +72,7 @@ export function StatusPill({
   return (
     <span
       className={cn(
-        "inline-flex micro-label px-2 py-0.5",
+        "inline-flex rounded-full micro-label px-2.5 py-0.5",
         status === "UPCOMING"
           ? "border border-border bg-card text-muted-foreground"
           : "bg-[#22c55e] text-[#052e16]",
@@ -98,21 +98,28 @@ export function TeamMark({
   className?: string;
 }) {
   const sizes = {
-    sm: "size-5 text-[9px]",
-    md: "size-8 text-xs",
-    lg: "size-12 text-base",
+    sm: "h-6 min-w-6 px-1 text-[10px]",
+    md: "h-9 min-w-9 px-1.5 text-xs",
+    lg: "h-12 min-w-12 px-2 text-base",
   } as const;
+  const hex = color.replace("#", "");
+  const rgb = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2) || "0", 16) / 255);
+  const lum = rgb.length === 3 && hex.length >= 6
+    ? 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    : 0;
+  const label = shortCode.length > 5 ? shortCode.slice(0, 5) : shortCode;
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center justify-center font-extrabold tracking-wide text-white panel-glow",
+        "inline-flex shrink-0 items-center justify-center rounded-lg font-extrabold tracking-wide",
         sizes[size],
         className,
       )}
-      style={{ backgroundColor: color }}
+      style={{ backgroundColor: color, color: lum > 0.55 ? "#111827" : "#ffffff" }}
+      title={shortCode}
       aria-hidden
     >
-      {shortCode}
+      {label}
     </span>
   );
 }
@@ -171,4 +178,18 @@ export function BorderedPanel({
       {children}
     </div>
   );
+}
+
+export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
+  return (
+    <div className="rounded-2xl border border-border bg-card px-6 py-10 text-center">
+      <p className="text-base font-bold text-foreground">{title}</p>
+      {hint && <p className="mx-auto mt-1 max-w-sm text-sm text-muted-foreground">{hint}</p>}
+      {action && <div className="mt-4">{action}</div>}
+    </div>
+  );
+}
+
+export function CardSkeleton({ className }: { className?: string }) {
+  return <div className={cn("h-36 animate-pulse rounded-2xl bg-card", className)} aria-hidden />;
 }

@@ -445,10 +445,12 @@ function ProfileCard() {
           </button>
         )}
       </div>
-      <p className="mt-3 border-t border-border pt-3 text-[10px] leading-relaxed text-slate-500">
-        Add your phone number — organizers type it when building rosters and
-        your name plus every stat you've ever scored comes along automatically.
+      <p className="mt-3 border-t border-border pt-3 text-xs leading-relaxed text-slate-500">
+        {user?.phone
+          ? "Your phone links your account to rosters — organizers type it and your career stats come along automatically. It is never shown publicly."
+          : "Add your phone number — organizers type it when building rosters and your name plus every stat you've ever scored comes along automatically."}
       </p>
+      <DeleteAccountButton />
     </div>
   );
 }
@@ -597,7 +599,7 @@ function MyTournamentList({
               {workingId === t.id && <span className="ml-1.5 text-[#22c55e]">●</span>}
             </span>
             <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-500">
-              {t.status} · {t.teamsCount} teams · {t.matchesCount} matches
+              {t.status} · {t.teamsCount} {t.teamsCount === 1 ? "team" : "teams"} · {t.matchesCount} {t.matchesCount === 1 ? "match" : "matches"}
             </span>
           </button>
           <Link
@@ -637,7 +639,7 @@ function TournamentDirectory({ tournaments }: { tournaments: TournamentRow[] }) 
               {t.name} <span className="text-slate-500">{t.year}</span>
             </span>
             <span className="block text-[10px] font-medium uppercase tracking-wider text-slate-500">
-              {t.status} · {t.teamsCount} teams · {t.matchesCount} matches
+              {t.status} · {t.teamsCount} {t.teamsCount === 1 ? "team" : "teams"} · {t.matchesCount} {t.matchesCount === 1 ? "match" : "matches"}
             </span>
           </span>
           <StatusPill
@@ -1881,11 +1883,16 @@ function StreamEditor({ matchId, streamUrl }: { matchId: string; streamUrl?: str
   return (
     <span className="flex items-center gap-1">
       <Input
-        className="h-8 w-56 rounded-none border-border bg-[#0b1524] text-[10px] text-slate-200"
+        autoFocus
+        className="h-11 w-56 rounded-xl border-border bg-[#0b1524] text-xs text-slate-200"
         value={url}
         onChange={(e) => setUrl(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
         placeholder="YouTube / Twitch URL"
+        aria-label="Stream URL"
       />
+      <button type="button" aria-label="Close stream editor" onClick={() => setOpen(false)}
+        className="inline-flex size-11 items-center justify-center rounded-full border border-border text-slate-400 hover:text-white">✕</button>
       <Button
         type="button"
         disabled={busy}
@@ -1906,5 +1913,44 @@ function StreamEditor({ matchId, streamUrl }: { matchId: string; streamUrl?: str
         Save
       </Button>
     </span>
+  );
+}
+
+function DeleteAccountButton() {
+  const deleteAccount = useMutation(api.users.deleteAccount);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!confirming) {
+    return (
+      <button type="button" onClick={() => setConfirming(true)}
+        className="mt-3 text-xs font-bold text-[#ef4444] underline underline-offset-4 hover:text-white">
+        Delete my account
+      </button>
+    );
+  }
+  return (
+    <div className="mt-3 rounded-xl border border-[#ef4444]/50 bg-[#ef4444]/10 p-3">
+      <p className="text-xs leading-relaxed text-slate-300">
+        Permanently delete your account, name, phone, follows and notifications?
+        Tournament score history stays without your personal details. This cannot be undone.
+      </p>
+      <div className="mt-2 flex gap-2">
+        <Button type="button" disabled={busy} className="bg-[#b91c1c] text-white hover:bg-[#991b1b]"
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await deleteAccount({ confirm: "DELETE" });
+              toast.success("Account deleted.");
+              window.location.href = "/";
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : "Could not delete account.");
+              setBusy(false);
+            }
+          }}>
+          Yes, delete permanently
+        </Button>
+        <Button type="button" variant="outline" onClick={() => setConfirming(false)}>Cancel</Button>
+      </div>
+    </div>
   );
 }

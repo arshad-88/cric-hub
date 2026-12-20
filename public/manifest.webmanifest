@@ -1,17 +1,35 @@
 {
-  "name": "CricPulse — Live Community Cricket",
+  "name": "CricPulse \u2014 Live Community Cricket",
   "short_name": "CricPulse",
-  "description": "Real-time cricket scores, ball-by-ball commentary, points tables, caps and live streams — plus auction rooms for your league.",
+  "id": "/",
+  "scope": "/",
+  "lang": "en",
+  "description": "Real-time cricket scores, ball-by-ball commentary, points tables, caps and live streams \u2014 plus auction rooms for your league.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f172a",
   "theme_color": "#0f172a",
+  "categories": [
+    "sports"
+  ],
   "icons": [
     {
-      "src": "/logo.png",
-      "sizes": "any",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

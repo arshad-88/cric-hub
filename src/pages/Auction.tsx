@@ -64,7 +64,7 @@ export default function Auction() {
             </div>
             <div className="flex items-center gap-6">
               <StatMini value={(rooms ?? []).length} label="Rooms open" />
-              <StatMini value="150+" label="IPL 2026 stars" />
+              <StatMini value="192" label="IPL stars in pool" />
               <StatMini value="6-digit" label="Join codes" />
             </div>
           </div>
@@ -122,7 +122,7 @@ export default function Auction() {
                   </span>
                 </span>
                 <span className="score-nums hidden font-mono text-sm font-black tracking-widest text-[#22d3ee] sm:inline">
-                  #{r.roomCode}
+                  {r.status}
                 </span>
                 <AuctionStatus status={r.status} />
                 <ArrowRight className="size-4 text-slate-600" />

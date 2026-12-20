@@ -71,7 +71,7 @@ export const get = query({
       const isConceded = m.result?.startsWith("[CONCEDED]") ?? false;
       if (isConceded) {
         const winnerNameInResult = m.result?.match(/^\[CONCEDED\] (.+?) won by/)?.[1];
-        const winnerTeam = teams.find((t) => t.name === winnerNameInResult);
+        const winnerTeam = teams.find((t) => t._id === m.winnerTeamId) ?? teams.find((t) => t.name === winnerNameInResult);
         for (const teamId of [m.teamAId, m.teamBId]) {
           const s = stats.get(teamId);
           if (!s) continue;
@@ -111,9 +111,9 @@ export const get = query({
       }
 
       // ---- determine winner ---------------------------------------------
-      let winnerId: string | null = null;
+      let winnerId: string | null = m.winnerTeamId ?? null;
 
-      if (m.superOver) {
+      if (!winnerId && m.superOver) {
         const in3 = innings.find((i) => i.number === 3);
         const in4 = innings.find((i) => i.number === 4);
         if (in3 && in4) {
@@ -158,7 +158,7 @@ export const get = query({
             },
           );
         }
-      } else {
+      } else if (!winnerId) {
         winnerId = matchWinnerTeamId(
           {
             battingTeamId: in1.battingTeamId,
@@ -188,9 +188,7 @@ export const get = query({
           const winnerNameMatch = m.result.match(/^(.+?)\s+won\b/);
           if (winnerNameMatch) {
             const winnerName = winnerNameMatch[1].trim();
-            const fallbackTeam = teams.find(
-              (t) => t.name === winnerName || m.result?.startsWith(winnerName),
-            );
+            const fallbackTeam = teams.find((t) => t.name === winnerName);
             if (fallbackTeam) winnerId = fallbackTeam._id;
           }
         }
@@ -214,10 +212,9 @@ export const get = query({
         }
       }
 
-      // ---- NRR accumulation ---------------------------------------------
-      // ICC rule: all-out counts as full overs allocation.
-      // Chase completed early: use actual balls faced (not full allocation).
-      for (const inn of innings) {
+      // ---- NRR accumulation (league stage, innings 1-2 only) --------------
+      const isLeague = !m.stage || m.stage === "Group";
+      for (const inn of isLeague ? innings.filter((i) => i.number <= 2) : []) {
         const oversFaced = inn.wickets >= 10 ? m.overs * 6 : inn.ballsBowled;
         const bat = stats.get(inn.battingTeamId);
         const bowl = stats.get(inn.bowlingTeamId);
@@ -258,16 +255,18 @@ export const get = query({
           nrr: ov?.nrr ?? teamNRR(s.runsFor, s.ballsFor, s.runsAgainst, s.ballsAgainst),
         };
       })
-      .sort((a, b) => b.points - a.points || b.nrr - a.nrr);
+      .sort((a, b) => b.points - a.points || b.won - a.won || b.nrr - a.nrr);
 
     // ---- orange / purple caps across completed matches --------------------
     const allDeliveries = [];
     for (const m of completed) {
+      const inns = await ctx.db.query("innings").withIndex("by_match", (q) => q.eq("matchId", m._id)).collect();
+      const mainInnings = new Set(inns.filter((i) => i.number <= 2).map((i) => String(i._id)));
       const ds = await ctx.db
         .query("deliveries")
         .withIndex("by_match", (q) => q.eq("matchId", m._id))
         .collect();
-      allDeliveries.push(...ds);
+      allDeliveries.push(...ds.filter((d) => mainInnings.has(String(d.inningsId))));
     }
 
     const batterAgg = aggregateBatterStats(allDeliveries);
@@ -309,14 +308,14 @@ export const get = query({
           innings: inningsCount.get(b.playerId)?.size ?? 0,
         };
       })
-      .filter((b) => b.innings > 0)
+      .filter((b) => b.innings > 0 && b.runs > 0)
       .sort(
         (a, b) => b.runs - a.runs || b.sr - a.sr || a.balls - b.balls || a.name.localeCompare(b.name),
       )
       .slice(0, 10);
 
     const topBowlers = [...bowlerAgg.values()]
-      .filter((b) => b.balls > 0)
+      .filter((b) => b.balls > 0 && b.wickets > 0)
       .map((b) => {
         const p = playerMap.get(b.playerId);
         const team = p ? teamMap.get(p.teamId) : null;
@@ -393,16 +392,17 @@ export const get = query({
     const bestAverage = [...batterAgg.values()]
       .filter((b) => b.balls >= 20)
       .map((b) => {
-        const dismissed = b.dismissal ? 1 : 0;
+        const dismissed = b.dismissals;
         return {
           ...row(String(b.playerId)),
           runs: b.runs,
           dismissals: dismissed,
-          avg: dismissed > 0 ? Number((b.runs / dismissed).toFixed(2)) : b.runs,
+          avg: dismissed > 0 ? Number((b.runs / dismissed).toFixed(2)) : null,
           sr: b.balls > 0 ? Number(((b.runs / b.balls) * 100).toFixed(1)) : 0,
         };
       })
-      .sort((a, b) => b.avg - a.avg || b.runs - a.runs)
+      .filter((b) => b.avg != null)
+      .sort((a, b) => (b.avg ?? 0) - (a.avg ?? 0) || b.runs - a.runs)
       .slice(0, 10);
 
     const mostCatches = [...catchesAgg.entries()]
@@ -485,7 +485,7 @@ export const career = query({
       for (const pid of g.playerIds) {
         const l = perPlayer.get(pid);
         if (!l) continue;
-        line.matches = Math.max(line.matches, l.matches);
+        line.matches += l.matches;
         line.innings += l.innings;
         line.runs += l.runs;
         line.balls += l.balls;

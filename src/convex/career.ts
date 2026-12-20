@@ -14,12 +14,14 @@
 // ---------------------------------------------------------------------------
 
 import type { Id } from "./_generated/dataModel";
-import { bowlerCredited, isLegalBall } from "./cricket";
+import { bowlerCredited, bowlerRunsConceded, isBallFaced, isDismissal, isLegalDelivery } from "./cricket";
 import type { Ctx } from "./helpers";
 
 export interface CareerLine {
   matches: number;
   innings: number;
+  dismissals: number;
+  maidens: number;
   runs: number;
   balls: number;
   fours: number;
@@ -33,6 +35,8 @@ export interface CareerLine {
 export const emptyCareer = (): CareerLine => ({
   matches: 0,
   innings: 0,
+  dismissals: 0,
+  maidens: 0,
   runs: 0,
   balls: 0,
   fours: 0,
@@ -55,6 +59,9 @@ export type DeliveriesRow = {
   extraRuns: number;
   totalRuns: number;
   isWicket: boolean;
+  wicketType?: string;
+  dismissedBatterId?: Id<"players">;
+  isRetirement?: boolean;
   _creationTime: number;
 };
 
@@ -73,19 +80,30 @@ function aggregateRows(
     const isBowler = ids.has(d.bowlerId);
     if (!isBatter && !isBowler) continue;
     matches.add(d.matchId);
-    innings.add(d.inningsId);
+    if (isBatter) innings.add(d.inningsId);
     if (isBatter) {
-      if (isLegalBall(d.extraType)) out.balls += 1;
+      if (isBallFaced(d as never)) out.balls += 1;
       out.runs += d.runsScored;
       if (d.runsScored === 4) out.fours += 1;
       if (d.runsScored === 6) out.sixes += 1;
     }
     if (isBowler) {
-      if (isLegalBall(d.extraType)) out.ballsBowled += 1;
-      out.runsConceded += d.totalRuns;
-      if (bowlerCredited(d)) out.wickets += 1;
+      if (isLegalDelivery(d as never)) out.ballsBowled += 1;
+      out.runsConceded += bowlerRunsConceded(d as never);
+      if (bowlerCredited(d as never)) out.wickets += 1;
     }
+    if (d.dismissedBatterId && ids.has(d.dismissedBatterId) && isDismissal(d as never)) out.dismissals += 1;
   }
+  const overMap = new Map<string,{balls:number;runs:number}>();
+  for (const d of rows) {
+    if (!ids.has(d.bowlerId)) continue;
+    const k = `${d.inningsId}:${d.overNumber}`;
+    const o = overMap.get(k) ?? {balls:0,runs:0};
+    if (isLegalDelivery(d as never)) o.balls += 1;
+    o.runs += bowlerRunsConceded(d as never);
+    overMap.set(k,o);
+  }
+  out.maidens = [...overMap.values()].filter((o)=>o.balls===6&&o.runs===0).length;
   out.matches = matches.size;
   out.innings = innings.size;
   return out;
@@ -119,6 +137,20 @@ export function formFromDeliveries(
   return aggregateRows(mine, ids);
 }
 
+
+/** Deliveries involving these players, via by_batsman/by_bowler indexes. */
+async function deliveriesForPlayers(ctx: Ctx, playerDocs: { _id: Id<"players"> }[]) {
+  const byId = new Map<string, unknown>();
+  for (const doc of playerDocs) {
+    const [batting, bowling] = await Promise.all([
+      ctx.db.query("deliveries").withIndex("by_batsman", (q) => q.eq("batsmanId", doc._id)).collect(),
+      ctx.db.query("deliveries").withIndex("by_bowler", (q) => q.eq("bowlerId", doc._id)).collect(),
+    ]);
+    for (const d of [...batting, ...bowling]) byId.set(String(d._id), d);
+  }
+  return [...byId.values()];
+}
+
 /** Full career line across every tournament the player docs appear in. */
 export async function careerForPlayerDocs(
   ctx: Ctx,
@@ -126,8 +158,8 @@ export async function careerForPlayerDocs(
 ): Promise<CareerLine> {
   if (playerDocs.length === 0) return emptyCareer();
   const ids = new Set(playerDocs.map((p) => String(p._id)));
-  const deliveries = await ctx.db.query("deliveries").collect();
-  return careerFromDeliveries(deliveries, ids);
+  const deliveries = await deliveriesForPlayers(ctx, playerDocs);
+  return careerFromDeliveries(deliveries as never, ids);
 }
 
 /** Recent-form line: the last `recentMatches` matches with data, newest first. */
@@ -138,8 +170,8 @@ export async function formForPlayerDocs(
 ): Promise<CareerLine> {
   if (playerDocs.length === 0) return emptyCareer();
   const ids = new Set(playerDocs.map((p) => String(p._id)));
-  const deliveries = await ctx.db.query("deliveries").collect();
-  return formFromDeliveries(deliveries, ids, recentMatches);
+  const deliveries = await deliveriesForPlayers(ctx, playerDocs);
+  return formFromDeliveries(deliveries as never, ids, recentMatches);
 }
 
 /**
@@ -150,9 +182,8 @@ export async function playerDocsByPhone(
   ctx: Ctx,
   phone: string,
 ): Promise<{ _id: Id<"players">; teamId: Id<"teams">; name: string }[]> {
-  const players = await ctx.db.query("players").collect();
+  const players = await ctx.db.query("players").withIndex("by_phone",(q)=>q.eq("phone",phone)).collect();
   return players
-    .filter((p) => p.phone === phone)
     .map((p) => ({ _id: p._id, teamId: p.teamId, name: p.name }));
 }
 
@@ -161,11 +192,10 @@ export async function tournamentIdsForPlayerDocs(
   ctx: Ctx,
   playerDocs: { teamId: Id<"teams"> }[],
 ): Promise<string[]> {
-  const teamIds = new Set(playerDocs.map((p) => String(p.teamId)));
-  const teams = await ctx.db.query("teams").collect();
   const ids = new Set<string>();
-  for (const t of teams) {
-    if (teamIds.has(String(t._id))) ids.add(String(t.tournamentId));
+  for (const teamId of new Set(playerDocs.map((p) => p.teamId))) {
+    const t = await ctx.db.get(teamId);
+    if (t) ids.add(String(t.tournamentId));
   }
   return [...ids];
 }
@@ -188,20 +218,24 @@ export async function careerPerPlayerId(
         innings.set(pid, new Set());
       }
       matches.get(pid)!.add(d.matchId);
-      innings.get(pid)!.add(d.inningsId);
+      if (pid === d.batsmanId) innings.get(pid)!.add(d.inningsId);
     }
     const bLine = map.get(d.batsmanId);
     if (bLine) {
-      if (isLegalBall(d.extraType)) bLine.balls += 1;
+      if (isBallFaced(d)) bLine.balls += 1;
       bLine.runs += d.runsScored;
       if (d.runsScored === 4) bLine.fours += 1;
       if (d.runsScored === 6) bLine.sixes += 1;
     }
     const wLine = map.get(d.bowlerId);
     if (wLine) {
-      if (isLegalBall(d.extraType)) wLine.ballsBowled += 1;
-      wLine.runsConceded += d.totalRuns;
+      if (isLegalDelivery(d)) wLine.ballsBowled += 1;
+      wLine.runsConceded += bowlerRunsConceded(d);
       if (bowlerCredited(d)) wLine.wickets += 1;
+    }
+    if (d.dismissedBatterId && isDismissal(d)) {
+      const dl = map.get(d.dismissedBatterId);
+      if (dl) dl.dismissals += 1;
     }
   }
   for (const [pid, line] of map) {

@@ -30,6 +30,7 @@ export function WinPredictor({
   const a = Math.round(prediction.teamA);
   const b = Math.round(prediction.teamB);
   const favoriteA = a > b;
+  const even = a === b;
   const decided = status === "COMPLETED" || a === 100 || b === 100;
 
   return (
@@ -119,11 +120,11 @@ export function WinPredictor({
       </div>
       {/* marker for the favorite */}
       <div className="mt-1 flex justify-between score-nums text-[9px] font-bold uppercase tracking-widest">
-        <span className={favoriteA ? "text-[#22c55e]" : "text-slate-600"}>
-          {teamA.shortCode} {decided ? (favoriteA ? "· winner" : "") : "· fav"}
+        <span className={favoriteA ? "text-[#22c55e]" : "text-slate-500"}>
+          {teamA.shortCode} {even ? "· even" : decided ? (favoriteA ? "· winner" : "") : favoriteA ? "· fav" : ""}
         </span>
-        <span className={!favoriteA ? "text-[#facc15]" : "text-slate-600"}>
-          {decided ? (!favoriteA ? "· winner" : "") : "· fav"} {teamB.shortCode}
+        <span className={!favoriteA && !even ? "text-[#facc15]" : "text-slate-500"}>
+          {even ? "even ·" : decided ? (!favoriteA ? "winner ·" : "") : !favoriteA ? "fav ·" : ""} {teamB.shortCode}
         </span>
       </div>
 

@@ -26,8 +26,8 @@ export const hubStats = query({
         .query("teams")
         .withIndex("by_tournament", (q) => q.eq("tournamentId", tournament._id))
         .collect();
-      const allPlayers = await ctx.db.query("players").collect();
       const teamIds = new Set(teams.map((t) => t._id));
+      const allPlayers = (await Promise.all(teams.map((t) => ctx.db.query("players").withIndex("by_team", (q) => q.eq("teamId", t._id)).collect()))).flat();
       const matches = await ctx.db
         .query("matches")
         .withIndex("by_tournament_status", (q) =>

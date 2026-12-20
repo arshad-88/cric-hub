@@ -12,12 +12,14 @@ import { internal } from "../_generated/api";
  */
 type SendCtx = {
   runAction: (fn: unknown, args: unknown) => Promise<unknown>;
+  runMutation: (fn: unknown, args: unknown) => Promise<unknown>;
 };
 
 async function sendVerificationRequest(
   { identifier: email, token }: { identifier: string; token: string },
   ctx: SendCtx,
 ): Promise<void> {
+  await ctx.runMutation(internal.otp.checkAndRecord, { email });
   try {
     await ctx.runAction(internal.emails.sendOtp, {
       to: email,
@@ -27,9 +29,7 @@ async function sendVerificationRequest(
   } catch (error) {
     // Surface a readable message instead of a raw JSON dump of the error
     // object (that garbage would show up in the sign-in form).
-    const detail =
-      error instanceof Error ? error.message : "unknown error";
-    throw new Error(`Could not deliver the sign-in code: ${detail}`);
+    throw new Error("Could not deliver the sign-in code. Check the email address and try again.");
   }
 }
 
